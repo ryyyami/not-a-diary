@@ -2505,9 +2505,9 @@ function DiaryFloatingMenu({
     ? Math.min(Math.max(12, position.y), Math.max(12, window.innerHeight - 580))
     : 12;
   const penPanelTop = position
-    ? Math.min(Math.max(12, position.y), Math.max(12, window.innerHeight - 400))
+    ? Math.min(Math.max(12, position.y), Math.max(12, window.innerHeight - 580))
     : 12;
-  const penPanelWidth = Math.min(272, Math.max(220, window.innerWidth - 84));
+  const penPanelWidth = 104;
   const penPanelLeft = position
     ? Math.min(
         Math.max(8, position.x > window.innerWidth / 2 ? position.x - penPanelWidth - 10 : position.x + 64),
@@ -2650,7 +2650,7 @@ function DiaryFloatingMenu({
         <div
           role="dialog"
           aria-label={t("draw")}
-          className="fixed z-[46] max-h-[calc(100dvh-24px)] w-[272px] max-w-[calc(100vw-84px)] overflow-y-auto overscroll-contain rounded-[24px] border border-black/10 bg-[#fbfcfe]/95 p-2 shadow-[0_18px_44px_rgba(15,23,42,0.22)] backdrop-blur-xl"
+          className="fixed z-[46] max-h-[calc(100dvh-24px)] overflow-y-auto overscroll-contain rounded-[28px] border border-black/10 bg-[#fbfcfe]/95 px-2 pb-3 pt-1 shadow-[0_18px_44px_rgba(15,23,42,0.22)] backdrop-blur-xl"
           style={{ left: penPanelLeft, top: penPanelTop, width: penPanelWidth }}
         >
           <div className="flex justify-end px-1 pt-0.5">
@@ -2663,7 +2663,7 @@ function DiaryFloatingMenu({
               <X size={17} />
             </button>
           </div>
-          <PenToolbar {...pen} />
+          <PenToolbar {...pen} variant="vertical" />
         </div>
       )}
 

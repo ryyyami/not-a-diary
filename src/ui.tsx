@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Brush, Eraser, Move, Palette, Paperclip, PenLine, Sparkles, Spline, Trash2, Undo2, X } from "lucide-react";
+import { Brush, Eraser, Minus, Move, Palette, Paperclip, PenLine, Plus, Sparkles, Spline, Trash2, Undo2, X } from "lucide-react";
 import {
   PEN_COLORS,
   POLAROID_SIZES,
@@ -523,6 +523,7 @@ export function PenToolbar({
   setBrush,
   strokes,
   setStrokes,
+  variant = "horizontal",
 }: {
   color: string;
   setColor: (c: string) => void;
@@ -534,6 +535,7 @@ export function PenToolbar({
   setBrush: (b: BrushKind) => void;
   strokes: Stroke[];
   setStrokes: (s: Stroke[]) => void;
+  variant?: "horizontal" | "vertical";
 }) {
   const { t } = useLanguage();
   // Rightmost palette slot is a color picker; the chosen color lives there.
@@ -553,6 +555,91 @@ export function PenToolbar({
     { key: "wobble", label: t("brushWobble"), icon: Spline },
     { key: "crayon", label: t("brushCrayon"), icon: Brush },
   ] as const;
+
+  if (variant === "vertical") {
+    const widthStep = (delta: number) =>
+      setPenWidth(Math.min(0.018, Math.max(0.002, penWidth + delta)));
+    return (
+      <div className="flex w-full flex-col items-center gap-2.5">
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label={t("penColor", { color: "" })}>
+          {PEN_COLORS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              aria-label={t("penColor", { color: c })}
+              aria-pressed={!erasing && color === c}
+              onClick={() => { setColor(c); setErasing(false); }}
+              className={`h-9 w-9 min-h-0 rounded-full border-2 transition ${
+                !erasing && color === c ? "scale-110 border-[#14171d]" : "border-white shadow"
+              }`}
+              style={{ backgroundColor: c }}
+            />
+          ))}
+          <input
+            aria-label={t("customPenColor")}
+            title={t("customPenColor")}
+            type="color"
+            value={customColor}
+            onChange={(e) => {
+              const next = e.target.value;
+              setCustomColor(next); setColor(next); setErasing(false);
+              try { window.localStorage.setItem("pen-custom-color", next); } catch {}
+            }}
+            className={`h-9 w-9 min-h-0 cursor-pointer appearance-none rounded-full border-2 p-0 transition [&::-moz-color-swatch]:rounded-full [&::-moz-color-swatch]:border-none [&::-webkit-color-swatch]:rounded-full [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch-wrapper]:p-[4px] ${
+              customSelected ? "scale-110 border-[#14171d]" : "border-white shadow"
+            }`}
+            style={{ background: "conic-gradient(#ff4d8d, #ff8a00, #ffd60a, #34c759, #0891b2, #315efb, #14171d, #ff4d8d)" }}
+          />
+        </div>
+        <div aria-hidden="true" className="w-10 border-t border-black/10" />
+        <div role="group" aria-label={t("brush")} className="grid grid-cols-2 gap-1 rounded-[20px] bg-black/[0.04] p-1">
+          {brushes.map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              type="button"
+              aria-label={label}
+              aria-pressed={!erasing && brush === key}
+              onClick={() => { setBrush(key); setErasing(false); }}
+              className={`flex h-10 w-10 items-center justify-center rounded-full transition ${
+                !erasing && brush === key ? "bg-[#14171d] text-white shadow-sm" : "text-[#5f6875] hover:bg-black/5"
+              }`}
+            >
+              <Icon size={19} />
+            </button>
+          ))}
+        </div>
+        <div aria-hidden="true" className="w-10 border-t border-black/10" />
+        <div className="flex flex-col items-center gap-1" role="group" aria-label={t("penWeightLabel")}>
+          <button type="button" aria-label="+" onClick={() => widthStep(0.002)}
+            className="flex h-9 w-10 items-center justify-center rounded-full bg-black/[0.04] text-[#14171d] transition hover:bg-black/10">
+            <Plus size={17} />
+          </button>
+          <span aria-hidden="true" className="flex h-7 items-center justify-center">
+            <span className="rounded-full" style={{ width: Math.max(3, penWidth * 1000), height: Math.max(3, penWidth * 1000), backgroundColor: erasing ? "#c3cad4" : color }} />
+          </span>
+          <button type="button" aria-label="-" onClick={() => widthStep(-0.002)}
+            className="flex h-9 w-10 items-center justify-center rounded-full bg-black/[0.04] text-[#14171d] transition hover:bg-black/10">
+            <Minus size={17} />
+          </button>
+        </div>
+        <div aria-hidden="true" className="w-10 border-t border-black/10" />
+        <div className="grid grid-cols-2 gap-1.5">
+          <button type="button" aria-label={t("eraser")} aria-pressed={erasing} onClick={() => setErasing(!erasing)}
+            className={`flex h-10 w-10 items-center justify-center rounded-full transition ${erasing ? "bg-[#14171d] text-white" : "bg-[#f6d9e8] text-[#14171d]"}`}>
+            <Eraser size={18} />
+          </button>
+          <button type="button" aria-label={t("undoStroke")} onClick={() => setStrokes(strokes.slice(0, -1))} disabled={strokes.length === 0}
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-[#e2e9f2] text-[#14171d] transition disabled:opacity-40">
+            <Undo2 size={18} />
+          </button>
+          <button type="button" aria-label={t("clearDoodle")} onClick={() => setStrokes([])} disabled={strokes.length === 0}
+            className="col-span-2 flex h-10 w-full items-center justify-center rounded-full bg-[#e6ebf2] text-[#14171d] transition disabled:opacity-40">
+            <Trash2 size={18} />
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="flex w-full min-w-0 max-w-full flex-col gap-3 overflow-hidden rounded-2xl border border-black/5 bg-white/75 px-3.5 py-3.5 shadow-sm backdrop-blur">
       <div className="grid w-full min-w-0 grid-cols-4 items-center justify-items-center gap-2.5 sm:grid-cols-8 sm:gap-1.5">
