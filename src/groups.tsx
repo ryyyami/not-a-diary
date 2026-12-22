@@ -154,7 +154,6 @@ export function GroupTab({
 
   return (
     <section>
-      <p className="mb-3 text-center text-xs text-[var(--dim)]">local only for now — groups and codes live on this device until a server is connected.</p>
       <div className="mb-4 flex items-center justify-end">
         <TabBackgroundPicker value={backgroundColor} onChange={onBackgroundColor} />
       </div>
