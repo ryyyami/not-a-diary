@@ -75,6 +75,32 @@ function makeCode(prefix: string): string {
   return `${prefix}-${body}`;
 }
 
+// Diary pages: a date can hold several pages. The first page keeps the
+// legacy storage key (just the date) so existing entries stay untouched;
+// later pages use `${date}#${pageId}`. Entries carry pageId/pageSeq for
+// ordering; legacy entries have neither and read as page "1", seq 1.
+const diaryKey = (date: string, pageId?: string) =>
+  !pageId || pageId === "1" ? date : `${date}#${pageId}`;
+function diaryPagesOf(db: Db, date: string): { id: string; seq: number }[] {
+  const pages: { id: string; seq: number }[] = [];
+  for (const [key, entry] of Object.entries(db.diary)) {
+    if (key === date) pages.push({ id: "1", seq: entry?.pageSeq ?? 1 });
+    else if (key.startsWith(`${date}#`)) {
+      pages.push({ id: key.slice(date.length + 1), seq: entry?.pageSeq ?? 2 });
+    }
+  }
+  return pages.sort((a, b) => a.seq - b.seq || a.id.localeCompare(b.id));
+}
+function allDiaryPages(db: Db): { date: string; pageId: string; seq: number }[] {
+  const out: { date: string; pageId: string; seq: number }[] = [];
+  for (const [key, entry] of Object.entries(db.diary)) {
+    const hash = key.indexOf("#");
+    if (hash === -1) out.push({ date: key, pageId: "1", seq: entry?.pageSeq ?? 1 });
+    else out.push({ date: key.slice(0, hash), pageId: key.slice(hash + 1), seq: entry?.pageSeq ?? 2 });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq);
+}
+
 export const api = {
   async getState(_args: Record<string, never> = {}) {
     const db = await load();
@@ -84,7 +110,8 @@ export const api = {
       stickers: [...db.stickers].sort((a, b) => b.id - a.id),
       stamps: [...(db.stamps ?? [])].sort((a, b) => a.sortOrder - b.sortOrder || b.id - a.id).map(({ sortOrder: _s, ...p }) => p),
       ideas: [...db.ideas].sort((a, b) => b.id - a.id),
-      diaryDates: Object.keys(db.diary).sort(),
+      diaryDates: [...new Set(allDiaryPages(db).map((p) => p.date))].sort(),
+      diaryPages: allDiaryPages(db),
       background: { color: coolBackground(db.settings.background.color), imageUrl: db.settings.background.imageUrl },
       tabBackgrounds: { sticker: coolBackground(db.settings.tabBackgrounds.sticker), idea: coolBackground(db.settings.tabBackgrounds.idea), group: coolBackground(db.settings.tabBackgrounds.group) },
       orientation: db.settings.orientation,
@@ -163,26 +190,53 @@ export const api = {
     const db = await load(); db.stickers = db.stickers.filter((s) => s.id !== args.id); await save();
     return { ok: true as const };
   },
-  async getDiary(args: { date: string }) {
+  async getDiary(args: { date: string; pageId?: string }) {
     const db = await load();
+    const key = diaryKey(args.date, args.pageId);
     return {
-      entry: (db.diary[args.date] ?? null) as null | { date: string; title: string; titleVisible: boolean; body: string; mood: string; doodle: Stroke[]; items: PlacedItem[]; orientation: "landscape" | "portrait" },
-      paper: db.papers[args.date] ?? DEFAULT_PAPER,
+      entry: (db.diary[key] ?? null) as null | { date: string; pageId?: string; pageSeq?: number; title: string; titleVisible: boolean; body: string; mood: string; doodle: Stroke[]; items: PlacedItem[]; orientation: "landscape" | "portrait" },
+      paper: db.papers[key] ?? DEFAULT_PAPER,
+      pages: diaryPagesOf(db, args.date),
     };
   },
-  async updateDiaryPaper(args: { date: string; paper: Paper }) {
+  async createDiaryPage(args: { date: string; paper?: Paper; orientation?: "landscape" | "portrait" }) {
+    const db = await load();
+    const existing = diaryPagesOf(db, args.date);
+    // No saved page yet: the blank page on screen is page 1, so the new
+    // page is page 2 (page 1 is created empty; unsaved edits flush over it).
+    if (existing.length === 0) {
+      db.diary[args.date] = { date: args.date, pageId: "1", pageSeq: 1, title: "", titleVisible: false, body: "", mood: "", doodle: [] as Stroke[], items: [] as PlacedItem[], orientation: args.orientation ?? "landscape" };
+      if (args.paper) db.papers[args.date] = { ...args.paper, color: args.paper.color.toLowerCase(), accentColor: args.paper.accentColor.toLowerCase() };
+    }
+    const seq = Math.max(...diaryPagesOf(db, args.date).map((p) => p.seq)) + 1;
+    const pageId = `p${nextId(db, "diaryPage")}`;
+    const key = diaryKey(args.date, pageId);
+    if (!db.diary[key]) {
+      db.diary[key] = { date: args.date, pageId, pageSeq: seq, title: "", titleVisible: false, body: "", mood: "", doodle: [] as Stroke[], items: [] as PlacedItem[], orientation: args.orientation ?? "landscape" };
+      if (args.paper) db.papers[key] = { ...args.paper, color: args.paper.color.toLowerCase(), accentColor: args.paper.accentColor.toLowerCase() };
+      await save();
+    }
+    return { pageId, pages: diaryPagesOf(db, args.date) };
+  },
+  async updateDiaryPaper(args: { date: string; pageId?: string; paper: Paper }) {
     const db = await load();
     const paper = { ...args.paper, color: args.paper.color.toLowerCase(), accentColor: args.paper.accentColor.toLowerCase() };
-    db.papers[args.date] = paper; await save(); return { paper };
+    db.papers[diaryKey(args.date, args.pageId)] = paper; await save(); return { paper };
   },
-  async saveDiary(args: { date: string; title: string; titleVisible?: boolean; body: string; mood: string; doodle: Stroke[]; items: PlacedItem[]; orientation?: "landscape" | "portrait" }) {
+  async saveDiary(args: { date: string; pageId?: string; title: string; titleVisible?: boolean; body: string; mood: string; doodle: Stroke[]; items: PlacedItem[]; orientation?: "landscape" | "portrait" }) {
     const db = await load(); const titleVisible = args.titleVisible ?? true;
-    db.diary[args.date] = { date: args.date, title: titleVisible ? args.title : "", titleVisible, body: args.body, mood: args.mood, doodle: args.doodle, items: args.items.map((it) => ({ text: "", fontSize: 0.03, font: "gaegu" as const, align: "left" as const, ...it })), orientation: args.orientation ?? "landscape" };
+    const key = diaryKey(args.date, args.pageId);
+    const prev = db.diary[key];
+    const seq = prev?.pageSeq ?? (diaryPagesOf(db, args.date).length
+      ? Math.max(...diaryPagesOf(db, args.date).map((p) => p.seq)) + (args.pageId && args.pageId !== "1" ? 1 : 0)
+      : 1);
+    db.diary[key] = { date: args.date, pageId: args.pageId ?? "1", pageSeq: seq, title: titleVisible ? args.title : "", titleVisible, body: args.body, mood: args.mood, doodle: args.doodle, items: args.items.map((it) => ({ text: "", fontSize: 0.03, font: "gaegu" as const, align: "left" as const, ...it })), orientation: args.orientation ?? "landscape" };
     await save(); return { ok: true as const };
   },
-  async deleteDiary(args: { date: string }) {
-    const db = await load(); delete db.diary[args.date]; delete db.papers[args.date]; await save();
-    return { ok: true as const };
+  async deleteDiary(args: { date: string; pageId?: string }) {
+    const db = await load(); const key = diaryKey(args.date, args.pageId);
+    delete db.diary[key]; delete db.papers[key]; await save();
+    return { ok: true as const, pages: diaryPagesOf(db, args.date) };
   },
   async addIdea(args: { memo?: string; source?: "kakao" | "reels" | "other"; sourceUrl?: string; sourceLabel?: string; images?: ImageInput[]; organize?: boolean }) {
     const db = await load(); const memo = args.memo ?? ""; const images = args.images ?? [];

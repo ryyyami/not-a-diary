@@ -26,6 +26,8 @@ const en = {
   pickDate: "Pick a date",
   diaryLoadFailed: "Diary didn’t load.",
   pastPages: "Past pages",
+  addDiaryPage: "Add a page",
+  diaryPageNumber: "Page {n}",
   pageSaved: "Saved.",
   pageSaveFailed: "Didn’t save. Again.",
   pageDeleted: "Page deleted.",

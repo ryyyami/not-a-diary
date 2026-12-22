@@ -26,6 +26,7 @@ import {
   MousePointer2,
   Palette,
   PenLine,
+  Plus,
   RectangleHorizontal,
   RectangleVertical,
   Save,
@@ -122,6 +123,10 @@ export function App() {
     };
   }, []);
   const [date, setDate] = useState(todayKey());
+  // Which page of the selected date is open ("1" = the original page).
+  const [pageId, setPageId] = useState("1");
+  const changeDate = (d: string) => { setDate(d); setPageId("1"); };
+  const selectDiaryPage = (d: string, p: string) => { setDate(d); setPageId(p); };
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<number | undefined>(undefined);
   // Hide the transparent bottom tab bar whenever any modal, sheet, drawer,
@@ -353,7 +358,7 @@ export function App() {
 
   const addToDiary = async (kind: "polaroid" | "sticker" | "stamp", refId: number, aspect: number) => {
     try {
-      const { entry } = await api.getDiary({ date });
+      const { entry } = await api.getDiary({ date, pageId });
       const remapped = entry
         ? transformDiaryContent(
             entry.doodle as Stroke[],
@@ -375,6 +380,7 @@ export function App() {
       });
       await api.saveDiary({
         date,
+        pageId,
         title: entry?.title ?? "",
         titleVisible: entry?.titleVisible ?? true,
         body: entry?.body ?? "",
@@ -390,8 +396,8 @@ export function App() {
           staleTime: 0,
         }),
         queryClient.fetchQuery({
-          queryKey: ["diary", date],
-          queryFn: () => api.getDiary({ date }),
+          queryKey: ["diary", date, pageId],
+          queryFn: () => api.getDiary({ date, pageId }),
           staleTime: 0,
         }),
       ]);
@@ -452,7 +458,10 @@ export function App() {
               <DiaryTab
                 state={state}
                 date={date}
-                setDate={setDate}
+                pageId={pageId}
+                setDate={changeDate}
+                setPageId={setPageId}
+                selectDiaryPage={selectDiaryPage}
                 showNotice={showNotice}
                 groups={myGroups}
                 orientation={orientation}
@@ -574,7 +583,10 @@ function BinderRings() {
 function DiaryTab({
   state,
   date,
+  pageId,
   setDate,
+  setPageId,
+  selectDiaryPage,
   showNotice,
   groups,
   orientation,
@@ -583,17 +595,44 @@ function DiaryTab({
 }: {
   state: State;
   date: string;
+  pageId: string;
   setDate: (d: string) => void;
+  setPageId: (p: string) => void;
+  selectDiaryPage: (d: string, p: string) => void;
   showNotice: (msg: string) => void;
   groups: { id: number; name: string }[];
   orientation: Orientation;
   onOrientationChange: (orientation: Orientation) => Promise<void>;
 } & BackgroundControls) {
   const { lang, t } = useLanguage();
+  const queryClient = useQueryClient();
   const diaryQuery = useQuery({
-    queryKey: ["diary", date],
-    queryFn: () => api.getDiary({ date }),
+    queryKey: ["diary", date, pageId],
+    queryFn: () => api.getDiary({ date, pageId }),
   });
+  const pages = diaryQuery.data?.pages ?? [];
+  // The open page may be a blank slot not saved yet (e.g. page 1 after it
+  // was deleted while page 2 remains); show it in the list too.
+  const displayPages = pages.some((pg) => pg.id === pageId)
+    ? pages
+    : [...pages, { id: pageId, seq: pageId === "1" ? 1 : 999 }].sort((a, b) => a.seq - b.seq);
+  const addPage = async () => {
+    try {
+      const result = await api.createDiaryPage({
+        date,
+        paper: diaryQuery.data?.paper,
+        orientation,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      setPageId(result.pageId);
+    } catch (e) {
+      showNotice(errorMessage(e, lang, t, "pageSaveFailed"));
+    }
+  };
+  const onDeletedPage = () => {
+    const remaining = pages.filter((pg) => pg.id !== pageId);
+    if (remaining.length > 0) setPageId(remaining[remaining.length - 1]!.id);
+  };
 
   return (
     <section
@@ -617,9 +656,11 @@ function DiaryTab({
         </p>
       ) : (
         <DiaryEditor
-          key={date}
+          key={`${date}-${pageId}`}
           state={state}
           date={date}
+          pageId={pageId}
+          onDeletedPage={onDeletedPage}
           setDate={setDate}
           entry={diaryQuery.data.entry}
           paper={diaryQuery.data.paper}
@@ -631,27 +672,61 @@ function DiaryTab({
         />
       )}
 
-      {state.diaryDates.length > 0 && (
+      <div className="mt-4 flex flex-wrap items-center gap-1.5" role="group" aria-label={t("diaryPageLabel")}>
+        {displayPages.map((pg, i) => (
+          <button
+            key={pg.id}
+            type="button"
+            aria-label={t("diaryPageNumber", { n: i + 1 })}
+            aria-pressed={pg.id === pageId}
+            onClick={() => setPageId(pg.id)}
+            className={`flex h-9 min-w-9 items-center justify-center rounded-full border px-2 text-sm backdrop-blur ${
+              pg.id === pageId
+                ? "border-[#14171d] bg-[#14171d] text-white"
+                : "border-black/5 bg-white/65 text-[#5f6875]"
+            }`}
+          >
+            {i + 1}
+          </button>
+        ))}
+        <button
+          type="button"
+          aria-label={t("addDiaryPage")}
+          title={t("addDiaryPage")}
+          onClick={() => void addPage()}
+          className="flex h-9 w-9 items-center justify-center rounded-full border border-black/5 bg-white/65 text-[#14171d] backdrop-blur"
+        >
+          <Plus size={17} />
+        </button>
+      </div>
+
+      {state.diaryPages.length > 0 && (
         <div className="mt-7">
           <p className="mb-2 inline-block rounded-full bg-white/55 px-2.5 py-0.5 text-xs font-medium tracking-wide text-[#5f6875] backdrop-blur">
             {t("pastPages")}
           </p>
           <div className="flex flex-wrap gap-1.5">
-            {[...state.diaryDates].reverse().slice(0, 21).map((d) => (
-              <button
-                key={d}
-                type="button"
-                aria-pressed={d === date}
-                onClick={() => setDate(d)}
-                className={`rounded-full border px-3 py-1 text-sm backdrop-blur ${
-                  d === date
-                    ? "border-[#14171d] bg-[#14171d] text-white"
-                    : "border-black/5 bg-white/65 text-[#5f6875]"
-                }`}
-              >
-                {d.slice(5).replace("-", "/")}
-              </button>
-            ))}
+            {[...state.diaryPages].reverse().slice(0, 21).map((pg) => {
+              const sameDay = state.diaryPages.filter((x) => x.date === pg.date);
+              const number = sameDay.findIndex((x) => x.pageId === pg.pageId) + 1;
+              const active = pg.date === date && pg.pageId === pageId;
+              return (
+                <button
+                  key={`${pg.date}-${pg.pageId}`}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => selectDiaryPage(pg.date, pg.pageId)}
+                  className={`rounded-full border px-3 py-1 text-sm backdrop-blur ${
+                    active
+                      ? "border-[#14171d] bg-[#14171d] text-white"
+                      : "border-black/5 bg-white/65 text-[#5f6875]"
+                  }`}
+                >
+                  {pg.date.slice(5).replace("-", "/")}
+                  {sameDay.length > 1 ? ` ·${number}` : ""}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -693,6 +768,8 @@ function diaryEntryContent(entry: DiaryEntry | null, orientation: Orientation) {
 function DiaryEditor({
   state,
   date,
+  pageId,
+  onDeletedPage,
   setDate,
   entry,
   paper: initialPaper,
@@ -704,6 +781,8 @@ function DiaryEditor({
 }: {
   state: State;
   date: string;
+  pageId: string;
+  onDeletedPage: () => void;
   setDate: (d: string) => void;
   entry: DiaryEntry | null;
   paper: DiaryPaper;
@@ -797,6 +876,7 @@ function DiaryEditor({
     nextOrientation: Orientation,
   ) => ({
     date,
+    pageId,
     title: "",
     titleVisible: false,
     body: "",
@@ -830,11 +910,11 @@ function DiaryEditor({
   const changePaper = async (next: DiaryPaper) => {
     const request = ++paperRequest.current;
     setPaper(next);
-    queryClient.setQueryData(["diary", date], (old: { entry: DiaryEntry | null; paper: DiaryPaper } | undefined) =>
+    queryClient.setQueryData(["diary", date, pageId], (old: { entry: DiaryEntry | null; paper: DiaryPaper } | undefined) =>
       old ? { ...old, paper: next } : old,
     );
     try {
-      const result = await api.updateDiaryPaper({ date, paper: next });
+      const result = await api.updateDiaryPaper({ date, pageId, paper: next });
       if (paperRequest.current === request) setPaper(result.paper);
     } catch (e) {
       if (paperRequest.current === request) {
@@ -897,10 +977,13 @@ function DiaryEditor({
       showNotice(errorMessage(e, lang, t, "pageSaveFailed")),
   });
   const remove = useMutation({
-    mutationFn: () => enqueueWrite(() => api.deleteDiary({ date })),
+    mutationFn: () => enqueueWrite(() => api.deleteDiary({ date, pageId })),
     onSuccess: async () => {
       entryExistsRef.current = false;
       revisionRef.current += 1;
+      // Block the unmount autosave flush from resurrecting this page
+      // when the parent switches to a remaining page.
+      latestContentRef.current.dirty = false;
       setDoodle([]);
       setItems([]);
       setDirty(false);
@@ -908,6 +991,7 @@ function DiaryEditor({
       await queryClient.invalidateQueries({ queryKey: ["state"] });
       await queryClient.invalidateQueries({ queryKey: ["diary", date] });
       showNotice(t("pageDeleted"));
+      onDeletedPage();
     },
     onError: (e) => showNotice(errorMessage(e, lang, t, "pageDeleteFailed")),
   });
