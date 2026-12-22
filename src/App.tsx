@@ -84,10 +84,39 @@ const TABS: { key: Tab; labelKey: TranslationKey; icon: typeof BookHeart }[] = [
   { key: "group", labelKey: "tabGroups", icon: Users },
 ];
 
+// Nicknames allowed to see the Ideas tab (friends' build hides it).
+// Add more names here as needed; matching ignores case and spaces.
+const APPROVED_IDEA_NICKNAMES = ["Ryangki"];
+export const NICKNAME_CHANGED_EVENT = "scrapbook-nickname-changed";
+
 export function App() {
   const { lang, t } = useLanguage();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<Tab>("diary");
+  // Nickname typed in the group tab (mirrored to localStorage there),
+  // so the Ideas tab reacts as soon as it is entered/saved.
+  const [storedNickname, setStoredNickname] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("scrapbook-nickname") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  useEffect(() => {
+    const sync = () => {
+      try {
+        setStoredNickname(window.localStorage.getItem("scrapbook-nickname") ?? "");
+      } catch {
+        // Keep the last known value.
+      }
+    };
+    window.addEventListener(NICKNAME_CHANGED_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(NICKNAME_CHANGED_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
   const [date, setDate] = useState(todayKey());
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<number | undefined>(undefined);
@@ -166,6 +195,14 @@ export function App() {
       }),
   });
   const myGroups = (groupsQuery.data?.groups ?? []).map((g) => ({ id: g.id, name: g.name }));
+
+  const nickname = (storedNickname.trim() || groupsQuery.data?.profile.nickname || "").trim();
+  const ideaVisible = APPROVED_IDEA_NICKNAMES.some(
+    (approved) => approved.toLowerCase() === nickname.toLowerCase(),
+  );
+  useEffect(() => {
+    if (!ideaVisible && tab === "idea") setTab("diary");
+  }, [ideaVisible, tab]);
 
   // Group activity badge: invites, new members, and new shared posts
   // since the group tab was last opened (kept in localStorage).
@@ -430,7 +467,7 @@ export function App() {
             {tab === "stamp" && (
               <StampTab state={state} showNotice={showNotice} addToDiary={addToDiary} />
             )}
-            {tab === "idea" && (
+            {tab === "idea" && ideaVisible && (
               <IdeaTab
                 state={state}
                 showNotice={showNotice}
@@ -464,7 +501,7 @@ export function App() {
         className={`fixed inset-x-0 bottom-0 z-40 bg-transparent pb-safe ${overlayOpen ? "hidden" : ""}`}
       >
         <div className="mx-auto flex max-w-2xl items-center justify-center gap-1 px-2 py-2">
-          {TABS.filter((item) => item.key !== "idea" || state?.isOwner).map(
+          {TABS.filter((item) => item.key !== "idea" || ideaVisible).map(
             ({ key, labelKey, icon: Icon }) => (
               <button
                 key={key}

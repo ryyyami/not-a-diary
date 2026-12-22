@@ -34,6 +34,18 @@ async function copyText(text: string, showNotice: (m: string) => void, t: Transl
   }
 }
 
+
+// Mirror the nickname to localStorage and notify App, which gates the
+// Ideas tab on the approved-nickname list.
+function mirrorNickname(value: string) {
+  try {
+    localStorage.setItem("scrapbook-nickname", value);
+  } catch {
+    // Best-effort.
+  }
+  window.dispatchEvent(new Event("scrapbook-nickname-changed"));
+}
+
 /** Guest (non-owner) identity kept on their own device. */
 function useLocalIdentity() {
   const [nickname, setNickname] = useState(
@@ -94,6 +106,7 @@ export function GroupTab({
   const saveProfile = useMutation({
     mutationFn: () => api.saveProfile({ nickname: nickname.trim() }),
     onSuccess: async (res) => {
+      mirrorNickname(nickname.trim());
       await invalidate();
       showNotice(t("myCodeNotice", { code: res.personalCode }));
     },
@@ -195,9 +208,11 @@ export function GroupTab({
               aria-label={t("myNickname")}
               {...FIELDS.saveProfile.nickname}
               value={nickname}
-              onChange={(e) =>
-                data.isOwner ? setOwnerNickname(e.target.value) : local.setNickname(e.target.value)
-              }
+              onChange={(e) => {
+                mirrorNickname(e.target.value);
+                if (data.isOwner) setOwnerNickname(e.target.value);
+                else local.setNickname(e.target.value);
+              }}
               placeholder={t("nicknamePlaceholder")}
               className="mt-1 w-full rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-hand text-xl outline-none focus:border-[var(--accent)]"
             />
