@@ -1103,11 +1103,50 @@ export async function renderDiaryExport(args: {
   // handwriting on top
   drawStrokes(ctx, args.doodle, W, H);
 
-  // Export shows the punched holes only — the silver binder rings and rail
-  // are screen-only decoration and are not drawn here.
+  // Export shows the binder hardware too — silver rail, rings, and the
+  // punched holes, matching the editor.
+  {
+    const railW = W * 0.012;
+    const railGrad = ctx.createLinearGradient(0, 0, railW, 0);
+    railGrad.addColorStop(0, "#6b7280");
+    railGrad.addColorStop(0.28, "#d7dce3");
+    railGrad.addColorStop(0.45, "#f8fafc");
+    railGrad.addColorStop(0.62, "#9aa3af");
+    railGrad.addColorStop(0.82, "#e5e9ef");
+    railGrad.addColorStop(1, "#5f6875");
+    ctx.save();
+    ctx.shadowColor = "rgba(15,23,42,0.18)";
+    ctx.shadowBlur = 5;
+    ctx.shadowOffsetX = 2;
+    ctx.fillStyle = railGrad;
+    ctx.beginPath();
+    ctx.roundRect(0, H * 0.025, railW, H * 0.95, [0, 3, 3, 0]);
+    ctx.fill();
+    ctx.restore();
+  }
   for (const yPct of [0.09, 0.21, 0.79, 0.91]) {
-    const cx = W * 0.028;
     const cy = H * yPct;
+    // Ring: a silver loop from the rail through the punched hole.
+    const ringX = W * 0.004;
+    const ringW = W * 0.048;
+    const ringH = Math.max(11, H * 0.017);
+    const ringGrad = ctx.createLinearGradient(0, cy - ringH / 2, 0, cy + ringH / 2);
+    ringGrad.addColorStop(0, "#fbfdff");
+    ringGrad.addColorStop(0.38, "#c3cad4");
+    ringGrad.addColorStop(0.55, "#7d8794");
+    ringGrad.addColorStop(0.78, "#e8edf3");
+    ringGrad.addColorStop(1, "#98a2af");
+    ctx.save();
+    ctx.shadowColor = "rgba(15,23,42,0.35)";
+    ctx.shadowBlur = 3;
+    ctx.shadowOffsetY = 2;
+    ctx.strokeStyle = ringGrad;
+    ctx.lineWidth = Math.max(3, W * 0.0035);
+    ctx.beginPath();
+    ctx.roundRect(ringX, cy - ringH / 2, ringW, ringH, ringH / 2);
+    ctx.stroke();
+    ctx.restore();
+    const cx = W * 0.042;
     const r = Math.max(7, W * 0.0062);
     const grad = ctx.createRadialGradient(cx - r * 0.25, cy - r * 0.3, r * 0.1, cx, cy, r);
     grad.addColorStop(0, "#3f4753");

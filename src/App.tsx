@@ -1456,6 +1456,11 @@ function DiaryEditor({
                   polaroid ? POLAROID_SIZES[polaroid.size].frameAspect : stamp ? STAMP.frameAspect : item.aspect
                 }`,
                 transform: `translate(-50%, -50%) rotate(${item.rotation}deg)`,
+                // Placed items are sized purely by `scale`; the global
+                // 2rem button min-height must not inflate small stickers
+                // on screen (export draws the true scale, so they shrank).
+                minHeight: 0,
+                minWidth: 0,
                 touchAction: mode === "move" || mode === "select" ? "none" : "auto",
                 pointerEvents: mode === "move" || mode === "select" ? "auto" : "none",
                 cursor: mode === "move" || mode === "select" ? "grab" : "default",
