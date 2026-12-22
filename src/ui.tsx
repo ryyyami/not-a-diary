@@ -548,8 +548,8 @@ export function PenToolbar({
     { key: "crayon", label: t("brushCrayon"), icon: Brush },
   ] as const;
   return (
-    <div className="flex flex-col gap-2 rounded-2xl border border-black/5 bg-white/75 px-3 py-2.5 shadow-sm backdrop-blur">
-      <div className="flex items-center gap-1">
+    <div className="flex w-full min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-2xl border border-black/5 bg-white/75 px-3 py-2.5 shadow-sm backdrop-blur">
+      <div className="grid w-full min-w-0 grid-cols-8 items-center justify-items-center gap-1">
         {PEN_COLORS.map((c) => (
           <button
             key={c}
@@ -560,7 +560,7 @@ export function PenToolbar({
               setColor(c);
               setErasing(false);
             }}
-            className={`h-[26px] w-[26px] shrink-0 rounded-full border-2 transition ${
+            className={`aspect-square h-auto min-h-0 w-full max-w-[26px] min-w-0 rounded-full border-2 transition ${
               !erasing && color === c ? "scale-110 border-[#14171d]" : "border-white shadow"
             }`}
             style={{ backgroundColor: c }}
@@ -582,7 +582,7 @@ export function PenToolbar({
               // The color still applies for this session.
             }
           }}
-          className={`h-[26px] w-[26px] shrink-0 cursor-pointer appearance-none rounded-full border-2 p-0 transition [&::-moz-color-swatch]:rounded-full [&::-moz-color-swatch]:border-none [&::-webkit-color-swatch]:rounded-full [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch-wrapper]:p-[5px] ${
+          className={`aspect-square h-auto min-h-0 w-full max-w-[26px] min-w-0 cursor-pointer appearance-none rounded-full border-2 p-0 transition [&::-moz-color-swatch]:rounded-full [&::-moz-color-swatch]:border-none [&::-webkit-color-swatch]:rounded-full [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch-wrapper]:p-[5px] ${
             customSelected ? "scale-110 border-[#14171d]" : "border-white shadow"
           }`}
           style={{
@@ -591,11 +591,11 @@ export function PenToolbar({
           }}
         />
       </div>
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
         <div
           role="group"
           aria-label={t("brush")}
-          className="flex items-center gap-0.5 rounded-full bg-black/[0.04] p-0.5"
+          className="flex shrink-0 items-center gap-0.5 rounded-full bg-black/[0.04] p-0.5"
         >
           {brushes.map(({ key, label, icon: Icon }) => (
             <button
@@ -607,7 +607,7 @@ export function PenToolbar({
                 setBrush(key);
                 setErasing(false);
               }}
-              className={`flex h-8 w-8 items-center justify-center rounded-full transition ${
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
                 !erasing && brush === key
                   ? "bg-[#14171d] text-white shadow-sm"
                   : "text-[#5f6875] hover:bg-black/5"
@@ -617,7 +617,7 @@ export function PenToolbar({
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
           <input
             aria-label={t("penWeightLabel")}
             type="range"
@@ -625,14 +625,14 @@ export function PenToolbar({
             max={18}
             value={Math.round(penWidth * 1000)}
             onChange={(e) => setPenWidth(Number(e.target.value) / 1000)}
-            className="w-12 accent-[#14171d] sm:w-20"
+            className="w-12 min-w-[36px] flex-1 accent-[#14171d] sm:max-w-20 sm:flex-none"
           />
           <button
             type="button"
             aria-label={t("eraser")}
             aria-pressed={erasing}
             onClick={() => setErasing(!erasing)}
-            className={`flex h-8 w-8 items-center justify-center rounded-full transition ${
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
               erasing ? "bg-[#14171d] text-white" : "bg-[#f6d9e8] text-[#14171d]"
             }`}
           >
@@ -643,7 +643,7 @@ export function PenToolbar({
             aria-label={t("undoStroke")}
             onClick={() => setStrokes(strokes.slice(0, -1))}
             disabled={strokes.length === 0}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#e2e9f2] text-[#14171d] transition disabled:opacity-40"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#e2e9f2] text-[#14171d] transition disabled:opacity-40"
           >
             <Undo2 size={15} />
           </button>
@@ -652,7 +652,7 @@ export function PenToolbar({
             aria-label={t("clearDoodle")}
             onClick={() => setStrokes([])}
             disabled={strokes.length === 0}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#e6ebf2] text-[#14171d] transition disabled:opacity-40"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#e6ebf2] text-[#14171d] transition disabled:opacity-40"
           >
             <Trash2 size={15} />
           </button>
