@@ -1001,7 +1001,7 @@ function DiaryEditor({
   // the 12% floor everything else keeps.
   const selectedIsNumberSticker =
     selected?.kind === "sticker" &&
-    (state.stickers.find((s) => s.id === selected.refId)?.name.startsWith("num:") ?? false);
+    (state.stickers.find((s) => s.id === selected.refId)?.name.match(/^(num|alpha):/) ?? false);
   const updateItem = (uid: string, patch: Partial<PlacedItem>) => {
     setItems((prev) => prev.map((i) => (i.uid === uid ? { ...i, ...patch } : i)));
     markDirty();

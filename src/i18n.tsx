@@ -223,6 +223,8 @@ const en = {
   circleColor: "Circle",
   numberColor: "Number",
   numberSticker: "Number {n} sticker",
+  letterColor: "Letter",
+  letterSticker: "Letter {n} sticker",
   tapeSticker: "Masking tape sticker",
   stickerAlt: "Sticker",
   deleteSticker: "Delete sticker {name}",

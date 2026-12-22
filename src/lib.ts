@@ -605,7 +605,7 @@ async function loadForCanvas(url: string): Promise<HTMLImageElement | null> {
 
 /**
  * Basic stickers (number circles and masking tape) are drawn from their
- * name — `num:<digit>:<circle>:<number>` or `tape:<kind>` — instead of
+ * name — `num:<digit>:<circle>:<number>`, `alpha:<letter>:<circle>:<letter-color>`, or `tape:<kind>` — instead of
  * relying on the stored PNG, so they always render as real sticker
  * elements even if the image blob is missing or stale.
  */
@@ -616,7 +616,7 @@ export interface NumberStickerSpec {
 }
 
 export function parseNumberSticker(name: string): NumberStickerSpec | null {
-  const match = /^num:(\d):(#[0-9a-fA-F]{6}):(#[0-9a-fA-F]{6})$/.exec(name);
+  const match = /^(?:num|alpha):([a-z0-9]):(#[0-9a-fA-F]{6}):(#[0-9a-fA-F]{6})$/.exec(name);
   if (!match) return null;
   return { digit: match[1] ?? "", circleColor: match[2] ?? "", numberColor: match[3] ?? "" };
 }

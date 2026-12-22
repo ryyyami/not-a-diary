@@ -38,7 +38,7 @@ export function BasicSticker({ name, className }: { name: string; className?: st
         style={{ containerType: "size" } as CSSProperties}
       >
         <span
-          className="absolute inset-0 m-auto flex aspect-square max-h-full max-w-full items-center justify-center rounded-full font-extrabold leading-none"
+          className="absolute inset-0 m-auto flex aspect-square max-h-full max-w-full items-center justify-center rounded-full font-typewriter leading-none"
           style={{
             backgroundColor: number.circleColor,
             color: number.numberColor,

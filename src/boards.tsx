@@ -1150,6 +1150,12 @@ export function StickerDrawer({
   const [numberColor, setNumberColor] = useState(() =>
     storedColor("number-sticker-number", "#4a4440"),
   );
+  const [alphaCircleColor, setAlphaCircleColor] = useState(() =>
+    storedColor("alpha-sticker-circle", "#f3ede2"),
+  );
+  const [letterColor, setLetterColor] = useState(() =>
+    storedColor("alpha-sticker-letter", "#4a4440"),
+  );
   const [placing, setPlacing] = useState(false);
 
   // Basic stickers live in the library under a descriptive name; find
@@ -1210,6 +1216,25 @@ export function StickerDrawer({
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(String(n), width / 2, height / 2 + 8);
+      },
+      480,
+      480,
+    );
+
+  const placeLetterSticker = (letter: string) =>
+    placeBasicSticker(
+      `alpha:${letter}:${alphaCircleColor}:${letterColor}`,
+      1,
+      (ctx, width, height) => {
+        ctx.fillStyle = alphaCircleColor;
+        ctx.beginPath();
+        ctx.arc(width / 2, height / 2, width / 2 - 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = letterColor;
+        ctx.font = `${Math.round(height * 0.52)}px "Special Elite", "Courier New", monospace`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(letter, width / 2, height / 2 + 8);
       },
       480,
       480,
@@ -1453,10 +1478,66 @@ export function StickerDrawer({
                       aria-label={t("numberSticker", { n })}
                       disabled={placing}
                       onClick={() => void placeNumberSticker(n)}
-                      className="flex aspect-square items-center justify-center rounded-full text-lg font-extrabold shadow-[0_3px_8px_rgba(15,23,42,0.16)] transition hover:-translate-y-0.5 disabled:opacity-60"
+                      className="flex aspect-square items-center justify-center rounded-full font-typewriter text-lg shadow-[0_3px_8px_rgba(15,23,42,0.16)] transition hover:-translate-y-0.5 disabled:opacity-60"
                       style={{ backgroundColor: circleColor, color: numberColor }}
                     >
                       {n}
+                    </button>
+                  ))}
+                </div>
+                <div className="mb-2 mt-4 flex items-center justify-end gap-3">
+                  {(
+                    [
+                      {
+                        label: t("circleColor"),
+                        value: alphaCircleColor,
+                        set: (v: string) => {
+                          setAlphaCircleColor(v);
+                          window.localStorage.setItem("alpha-sticker-circle", v);
+                        },
+                      },
+                      {
+                        label: t("letterColor"),
+                        value: letterColor,
+                        set: (v: string) => {
+                          setLetterColor(v);
+                          window.localStorage.setItem("alpha-sticker-letter", v);
+                        },
+                      },
+                    ] as const
+                  ).map((control) => (
+                    <label
+                      key={control.label}
+                      className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-[var(--dim)]"
+                    >
+                      {control.label}
+                      <span
+                        className="relative h-7 w-7 overflow-hidden rounded-full shadow-sm ring-1 ring-black/10"
+                        style={{ backgroundColor: control.value }}
+                      >
+                        <input
+                          type="color"
+                          aria-label={control.label}
+                          value={control.value}
+                          onChange={(e) => control.set(e.target.value)}
+                          className="absolute inset-0 cursor-pointer opacity-0"
+                        />
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <div className="grid grid-cols-5 gap-2 sm:grid-cols-10">
+                  {"abcdefghijklmnopqrstuvwxyz".split("").map((letter) => (
+                    <button
+                      key={letter}
+                      type="button"
+                      aria-label={t("letterSticker", { n: letter })}
+                      disabled={placing}
+                      onClick={() => void placeLetterSticker(letter)}
+                      className="flex aspect-square items-center justify-center rounded-full font-typewriter text-lg shadow-[0_3px_8px_rgba(15,23,42,0.16)] transition hover:-translate-y-0.5 disabled:opacity-60"
+                      style={{ backgroundColor: alphaCircleColor, color: letterColor }}
+                    >
+                      {letter}
                     </button>
                   ))}
                 </div>
