@@ -24,12 +24,14 @@ import {
   Layers,
   Lightbulb,
   MousePointer2,
+  Move,
   Palette,
   PenLine,
   Plus,
   RectangleHorizontal,
   RectangleVertical,
   Save,
+  Scaling,
   Share2,
   Stamp as StampIcon,
   Sticker as StickerIcon,
@@ -850,6 +852,18 @@ function DiaryEditor({
     itemX: number;
     itemY: number;
   } | null>(null);
+  const transformRef = useRef<{
+    uid: string;
+    centerX: number;
+    centerY: number;
+    startDist: number;
+    startAngle: number;
+    itemScale: number;
+    itemRotation: number;
+    itemFontSize?: number;
+    minScale: number;
+    maxScale: number;
+  } | null>(null);
   const strokeDragRef = useRef<{
     index: number;
     startX: number;
@@ -1320,6 +1334,87 @@ function DiaryEditor({
     dragRef.current = null;
   };
 
+  // Bottom-right handle: drag away from / toward the item center to
+  // resize, swing around the center to tilt. One gesture does both,
+  // so there is no trip down to the size/angle sliders.
+  const minItemScale = (item: PlacedItem) => {
+    if (item.kind === "text") return 0.15;
+    if (item.kind === "stamp") return 0.06;
+    const name =
+      item.kind === "sticker"
+        ? state.stickers.find((st) => st.id === item.refId)?.name
+        : undefined;
+    // Number/alphabet stickers may shrink to 3%, matching the slider.
+    return name && /^(num|alpha):/.test(name) ? 0.03 : 0.12;
+  };
+  const startItemTransform = (e: ReactPointerEvent, item: PlacedItem) => {
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const rect = pageRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setSelectedUid(item.uid);
+    setSelectedStrokeIndex(null);
+    const centerX = rect.left + item.x * rect.width;
+    const centerY = rect.top + item.y * rect.height;
+    transformRef.current = {
+      uid: item.uid,
+      centerX,
+      centerY,
+      startDist: Math.max(8, Math.hypot(e.clientX - centerX, e.clientY - centerY)),
+      startAngle: Math.atan2(e.clientY - centerY, e.clientX - centerX),
+      itemScale: item.scale,
+      itemRotation: item.rotation,
+      itemFontSize: item.fontSize,
+      minScale: minItemScale(item),
+      maxScale: item.kind === "text" ? 0.9 : 0.8,
+    };
+  };
+  const moveItemTransform = (e: ReactPointerEvent, item: PlacedItem) => {
+    const tr = transformRef.current;
+    if (!tr || tr.uid !== item.uid) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const dx = e.clientX - tr.centerX;
+    const dy = e.clientY - tr.centerY;
+    const dist = Math.hypot(dx, dy);
+    let factor = dist / tr.startDist;
+    // Clamp the factor itself so text font size scales in proportion
+    // and stops exactly at the same limits as the box width.
+    factor = Math.max(
+      tr.minScale / tr.itemScale,
+      Math.min(tr.maxScale / tr.itemScale, factor),
+    );
+    if (item.kind === "text" && tr.itemFontSize) {
+      factor = Math.max(
+        0.012 / tr.itemFontSize,
+        Math.min(0.09 / tr.itemFontSize, factor),
+      );
+    }
+    let rotation =
+      tr.itemRotation +
+      ((Math.atan2(dy, dx) - tr.startAngle) * 180) / Math.PI;
+    rotation = ((rotation + 540) % 360) - 180;
+    // Gentle snap to upright and quarter turns so straightening an
+    // item by hand is easy.
+    for (const snap of [0, 45, 90, 135, 180, -45, -90, -135]) {
+      if (Math.abs(rotation - snap) < 3.5) {
+        rotation = snap === 180 ? 180 : snap;
+        break;
+      }
+    }
+    updateItem(item.uid, {
+      scale: tr.itemScale * factor,
+      rotation: Math.round(rotation * 10) / 10,
+      ...(item.kind === "text" && tr.itemFontSize
+        ? { fontSize: tr.itemFontSize * factor }
+        : {}),
+    });
+  };
+  const endItemTransform = () => {
+    transformRef.current = null;
+  };
+
   const exportItems = () =>
     items.flatMap((item) => {
       if (item.kind === "text") {
@@ -1588,6 +1683,9 @@ function DiaryEditor({
                 onDragStart={(e) => startItemDrag(e, item)}
                 onDragMove={(e) => moveItemDrag(e, item)}
                 onDragEnd={endItemDrag}
+                onTransformStart={(e) => startItemTransform(e, item)}
+                onTransformMove={(e) => moveItemTransform(e, item)}
+                onTransformEnd={endItemTransform}
               />
             );
           }
@@ -1638,6 +1736,7 @@ function DiaryEditor({
               }}
               onPointerMove={(e) => moveItemDrag(e, item)}
               onPointerUp={endItemDrag}
+              onPointerCancel={endItemDrag}
             >
               {polaroid ? (
                 <div className="polaroid-frame relative h-full w-full">
@@ -1708,20 +1807,30 @@ function DiaryEditor({
                 />
               )}
               {isSelected && (mode === "move" || mode === "select") && (
-                <button
-                  type="button"
-                  data-diary-control
-                  aria-label={t("removeItem")}
-                  title={t("removeItem")}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    removeItem(item.uid);
-                  }}
-                  className="absolute right-1 top-1 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-slate-900/10 bg-white/95 text-[#e11d48] shadow-md backdrop-blur transition hover:bg-[#fff1f2]"
-                >
-                  <Trash2 size={15} />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    data-diary-control
+                    aria-label={t("removeItem")}
+                    title={t("removeItem")}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeItem(item.uid);
+                    }}
+                    className="absolute right-1 top-1 z-20 flex h-8 w-8 items-center justify-center rounded-full border border-slate-900/10 bg-white/95 text-[#e11d48] shadow-md backdrop-blur transition hover:bg-[#fff1f2]"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                  <ItemHandles
+                    onMoveStart={(e) => startItemDrag(e, item)}
+                    onMoveMove={(e) => moveItemDrag(e, item)}
+                    onMoveEnd={endItemDrag}
+                    onTransformStart={(e) => startItemTransform(e, item)}
+                    onTransformMove={(e) => moveItemTransform(e, item)}
+                    onTransformEnd={endItemTransform}
+                  />
+                </>
               )}
             </div>
           );
@@ -2103,6 +2212,65 @@ function TextAlignPicker({
   );
 }
 
+/**
+ * Bottom-right handle cluster for a selected item: the white grip
+ * moves it, the black corner handle resizes (drag in/out) and tilts
+ * (swing around the center) in one gesture.
+ */
+function ItemHandles({
+  onMoveStart,
+  onMoveMove,
+  onMoveEnd,
+  onTransformStart,
+  onTransformMove,
+  onTransformEnd,
+}: {
+  onMoveStart: (e: ReactPointerEvent) => void;
+  onMoveMove: (e: ReactPointerEvent) => void;
+  onMoveEnd: () => void;
+  onTransformStart: (e: ReactPointerEvent) => void;
+  onTransformMove: (e: ReactPointerEvent) => void;
+  onTransformEnd: () => void;
+}) {
+  const { t } = useLanguage();
+  return (
+    <span
+      data-diary-control
+      className="absolute bottom-0 right-0 z-30 flex translate-x-1/2 translate-y-1/2 items-center gap-1.5"
+      style={{ filter: "none" }}
+    >
+      <button
+        type="button"
+        aria-label={t("moveItem")}
+        title={t("moveItem")}
+        className="flex h-9 w-9 cursor-grab touch-none items-center justify-center rounded-full border border-slate-900/15 bg-white/95 text-[#14171d] shadow-md backdrop-blur active:cursor-grabbing"
+        style={{ minHeight: 36, minWidth: 36 }}
+        onPointerDown={onMoveStart}
+        onPointerMove={onMoveMove}
+        onPointerUp={onMoveEnd}
+        onPointerCancel={onMoveEnd}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <Move size={16} />
+      </button>
+      <button
+        type="button"
+        aria-label={t("resizeRotateItem")}
+        title={t("resizeRotateItem")}
+        className="flex h-10 w-10 cursor-nwse-resize touch-none items-center justify-center rounded-full border border-white/40 bg-[#14171d] text-white shadow-md active:cursor-grabbing"
+        style={{ minHeight: 40, minWidth: 40 }}
+        onPointerDown={onTransformStart}
+        onPointerMove={onTransformMove}
+        onPointerUp={onTransformEnd}
+        onPointerCancel={onTransformEnd}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <Scaling size={17} />
+      </button>
+    </span>
+  );
+}
+
 /** A free-placed text box: tap the page to create, grip to move. */
 function DiaryTextBox({
   item,
@@ -2117,6 +2285,9 @@ function DiaryTextBox({
   onDragStart,
   onDragMove,
   onDragEnd,
+  onTransformStart,
+  onTransformMove,
+  onTransformEnd,
 }: {
   item: PlacedItem;
   mode: DiaryMode;
@@ -2130,6 +2301,9 @@ function DiaryTextBox({
   onDragStart: (e: ReactPointerEvent) => void;
   onDragMove: (e: ReactPointerEvent) => void;
   onDragEnd: () => void;
+  onTransformStart: (e: ReactPointerEvent) => void;
+  onTransformMove: (e: ReactPointerEvent) => void;
+  onTransformEnd: () => void;
 }) {
   const { t } = useLanguage();
   const areaRef = useRef<HTMLTextAreaElement>(null);
@@ -2196,19 +2370,14 @@ function DiaryTextBox({
           >
             <X size={15} />
           </button>
-          {mode === "text" && (
-            <button
-              type="button"
-              aria-label={t("moveTextBox")}
-              title={t("moveTextBox")}
-              className={`absolute right-0 z-10 flex h-8 w-8 cursor-grab touch-none items-center justify-center rounded-full border border-slate-900/10 bg-white/90 text-[#5f6875] shadow-sm backdrop-blur active:cursor-grabbing ${item.y > 0.88 ? "bottom-full mb-2" : "top-full mt-2"}`}
-              onPointerDown={onDragStart}
-              onPointerMove={onDragMove}
-              onPointerUp={onDragEnd}
-            >
-              <GripVertical size={15} />
-            </button>
-          )}
+          <ItemHandles
+            onMoveStart={onDragStart}
+            onMoveMove={onDragMove}
+            onMoveEnd={onDragEnd}
+            onTransformStart={onTransformStart}
+            onTransformMove={onTransformMove}
+            onTransformEnd={onTransformEnd}
+          />
         </>
       )}
       <textarea
