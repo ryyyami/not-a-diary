@@ -349,7 +349,12 @@ export function AdjustablePhoto({
   );
 }
 
-/** Move-photo toggle + zoom slider row for the creation editors. */
+/**
+ * Move-photo controls for the creation editors: toggle for direct drag,
+ * the existing zoom slider, and a joystick console for moving the photo
+ * (dragging the knob moves the photo that way while held; speed follows
+ * how far the knob is pushed). Joystick is movement-only.
+ */
 export function PhotoAdjustControls({
   adjust, onChange, active, onToggle,
 }: {
@@ -357,23 +362,112 @@ export function PhotoAdjustControls({
   active: boolean; onToggle: () => void;
 }) {
   const { t } = useLanguage();
+  const padRef = useRef<HTMLDivElement>(null);
+  const adjustRef = useRef(adjust);
+  adjustRef.current = adjust;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const [knob, setKnob] = useState<{ x: number; y: number } | null>(null);
+  const stick = useRef<{ vx: number; vy: number; raf: number; last: number } | null>(null);
+
+  const stopStick = () => {
+    if (stick.current) cancelAnimationFrame(stick.current.raf);
+    stick.current = null;
+    setKnob(null);
+  };
+  useEffect(() => () => { if (stick.current) cancelAnimationFrame(stick.current.raf); }, []);
+
+  const stickMove = (clientX: number, clientY: number) => {
+    const pad = padRef.current;
+    if (!pad) return;
+    const rect = pad.getBoundingClientRect();
+    const max = rect.width / 2 - 22; // knob travel radius
+    let dx = clientX - (rect.left + rect.width / 2);
+    let dy = clientY - (rect.top + rect.height / 2);
+    const dist = Math.hypot(dx, dy);
+    if (dist > max) { dx = (dx / dist) * max; dy = (dy / dist) * max; }
+    setKnob({ x: dx, y: dy });
+    const vx = dx / max;
+    const vy = dy / max;
+    if (!stick.current) {
+      const state = { vx, vy, raf: 0, last: performance.now() };
+      stick.current = state;
+      const tick = (now: number) => {
+        if (stick.current !== state) return;
+        const dt = Math.min(0.05, (now - state.last) / 1000);
+        state.last = now;
+        const dead = 0.12;
+        const mx = Math.abs(state.vx) < dead ? 0 : state.vx;
+        const my = Math.abs(state.vy) < dead ? 0 : state.vy;
+        if (mx !== 0 || my !== 0) {
+          const a = adjustRef.current;
+          onChangeRef.current({
+            zoom: a.zoom,
+            x: Math.max(-0.8, Math.min(0.8, a.x + mx * 0.45 * dt)),
+            y: Math.max(-0.8, Math.min(0.8, a.y + my * 0.45 * dt)),
+          });
+        }
+        state.raf = requestAnimationFrame(tick);
+      };
+      state.raf = requestAnimationFrame(tick);
+    } else {
+      stick.current.vx = vx;
+      stick.current.vy = vy;
+    }
+  };
+
   return (
-    <div className="mt-3 flex items-center gap-3">
-      <button
-        type="button" aria-pressed={active} onClick={onToggle}
-        className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-semibold shadow-sm ring-1 ring-black/10 ${active ? "bg-[#14171d] text-white" : "bg-white text-[#14171d]"}`}
-      >
-        <Move size={15} /> {t("movePhoto")}
-      </button>
-      <label className="flex min-w-0 flex-1 items-center gap-2 text-sm">
-        <span className="shrink-0 font-semibold">{t("photoZoom")}</span>
-        <input
-          aria-label={t("photoZoom")} type="range" min={0.4} max={3} step={0.01}
-          value={adjust.zoom}
-          onChange={(e) => onChange({ ...adjust, zoom: Number(e.target.value) })}
-          className="min-w-0 flex-1 accent-[#14171d]"
-        />
-      </label>
+    <div className="mt-3">
+      <div className="flex items-center gap-3">
+        <button
+          type="button" aria-pressed={active} onClick={onToggle}
+          className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-semibold shadow-sm ring-1 ring-black/10 ${active ? "bg-[#14171d] text-white" : "bg-white text-[#14171d]"}`}
+        >
+          <Move size={15} /> {t("movePhoto")}
+        </button>
+        <label className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+          <span className="shrink-0 font-semibold">{t("photoZoom")}</span>
+          <input
+            aria-label={t("photoZoom")} type="range" min={0.4} max={3} step={0.01}
+            value={adjust.zoom}
+            onChange={(e) => onChange({ ...adjust, zoom: Number(e.target.value) })}
+            className="min-w-0 flex-1 accent-[#14171d]"
+          />
+        </label>
+      </div>
+      <div className="mt-3 flex items-center justify-center gap-4 rounded-3xl bg-white/70 px-4 py-3 shadow-sm ring-1 ring-black/10">
+        <div
+          ref={padRef}
+          role="slider"
+          aria-label={t("movePhoto")}
+          aria-valuetext={`${Math.round(adjust.x * 100)}, ${Math.round(adjust.y * 100)}`}
+          className="relative h-28 w-28 shrink-0 touch-none rounded-full bg-[#e9edf3] shadow-inner ring-1 ring-black/15"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+            stickMove(e.clientX, e.clientY);
+          }}
+          onPointerMove={(e) => { if (stick.current) stickMove(e.clientX, e.clientY); }}
+          onPointerUp={stopStick}
+          onPointerCancel={stopStick}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <span aria-hidden="true" className="absolute left-1/2 top-2 h-1.5 w-1.5 -translate-x-1/2 rounded-full bg-[#14171d]/30" />
+          <span aria-hidden="true" className="absolute bottom-2 left-1/2 h-1.5 w-1.5 -translate-x-1/2 rounded-full bg-[#14171d]/30" />
+          <span aria-hidden="true" className="absolute left-2 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-[#14171d]/30" />
+          <span aria-hidden="true" className="absolute right-2 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-[#14171d]/30" />
+          <span
+            aria-hidden="true"
+            className="absolute left-1/2 top-1/2 flex h-11 w-11 items-center justify-center rounded-full bg-[#14171d] text-white shadow-md"
+            style={{ transform: `translate(calc(-50% + ${knob?.x ?? 0}px), calc(-50% + ${knob?.y ?? 0}px))` }}
+          >
+            <Move size={17} />
+          </span>
+        </div>
+        <p className="min-w-0 text-sm font-semibold leading-snug text-[#14171d]/70">
+          {t("movePhoto")}
+        </p>
+      </div>
     </div>
   );
 }
