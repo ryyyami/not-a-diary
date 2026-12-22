@@ -1397,6 +1397,21 @@ function DiaryEditor({
         onPaperChange={changePaper}
         orientation={orientation}
         onOrientationChange={onOrientationChange}
+        pen={{
+          color,
+          setColor,
+          penWidth,
+          setPenWidth,
+          erasing,
+          setErasing,
+          brush,
+          setBrush,
+          strokes: doodle,
+          setStrokes: (next) => {
+            setDoodle(next);
+            markDirty();
+          },
+        }}
         {...backgroundControls}
       />
 
@@ -1806,26 +1821,6 @@ function DiaryEditor({
         </button>
       )}
       </div>
-
-      {mode === "doodle" && (
-        <div className="mt-3 pr-[78px] xl:pr-0">
-          <PenToolbar
-            color={color}
-            setColor={setColor}
-            penWidth={penWidth}
-            setPenWidth={setPenWidth}
-            erasing={erasing}
-            setErasing={setErasing}
-            brush={brush}
-            setBrush={setBrush}
-            strokes={doodle}
-            setStrokes={(s) => {
-              setDoodle(s);
-              markDirty();
-            }}
-          />
-        </div>
-      )}
 
       {mode === "text" &&
         (selected?.kind === "text" ? (
@@ -2283,6 +2278,7 @@ function DiaryFloatingMenu({
   onPaperChange,
   orientation,
   onOrientationChange,
+  pen,
   background,
   backgroundSaving,
   onPreviewBackgroundColor,
@@ -2298,6 +2294,18 @@ function DiaryFloatingMenu({
   onPaperChange: (paper: DiaryPaper) => Promise<void>;
   orientation: Orientation;
   onOrientationChange: (orientation: Orientation) => Promise<void>;
+  pen: {
+    color: string;
+    setColor: (c: string) => void;
+    penWidth: number;
+    setPenWidth: (w: number) => void;
+    erasing: boolean;
+    setErasing: (v: boolean) => void;
+    brush: BrushKind;
+    setBrush: (b: BrushKind) => void;
+    strokes: Stroke[];
+    setStrokes: (s: Stroke[]) => void;
+  };
 } & BackgroundControls) {
   const { t } = useLanguage();
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
@@ -2309,6 +2317,7 @@ function DiaryFloatingMenu({
     }
   });
   const [panel, setPanel] = useState<"paper" | "backdrop" | null>(null);
+  const [penOpen, setPenOpen] = useState(false);
   const [draftColor, setDraftColor] = useState(background.color);
   const [draftPaperColor, setDraftPaperColor] = useState(paper.color);
   const [draftAccentColor, setDraftAccentColor] = useState(paper.accentColor);
@@ -2357,6 +2366,10 @@ function DiaryFloatingMenu({
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, [collapsed]);
+
+  useEffect(() => {
+    if (mode !== "doodle") setPenOpen(false);
+  }, [mode]);
 
   useEffect(() => {
     if (panel === "backdrop") setDraftColor(background.color);
@@ -2491,6 +2504,16 @@ function DiaryFloatingMenu({
   const panelTop = position
     ? Math.min(Math.max(12, position.y), Math.max(12, window.innerHeight - 580))
     : 12;
+  const penPanelTop = position
+    ? Math.min(Math.max(12, position.y), Math.max(12, window.innerHeight - 400))
+    : 12;
+  const penPanelWidth = Math.min(272, Math.max(220, window.innerWidth - 84));
+  const penPanelLeft = position
+    ? Math.min(
+        Math.max(8, position.x > window.innerWidth / 2 ? position.x - penPanelWidth - 10 : position.x + 64),
+        Math.max(8, window.innerWidth - penPanelWidth - 8),
+      )
+    : 8;
 
   return (
     <>
@@ -2548,10 +2571,17 @@ function DiaryFloatingMenu({
                 type="button"
                 aria-label={t("modeLabel", { label })}
                 aria-pressed={mode === key}
-                aria-expanded={key === "move" ? stickerDrawerOpen : undefined}
+                aria-expanded={
+                  key === "move" ? stickerDrawerOpen : key === "doodle" ? penOpen : undefined
+                }
                 onClick={() => {
-                  setMode(key);
                   setPanel(null);
+                  if (key === "doodle") {
+                    // Tapping draw again folds/unfolds the pen panel
+                    // without leaving doodle mode.
+                    setPenOpen((open) => (mode === "doodle" ? !open : true));
+                  }
+                  setMode(key);
                 }}
                 className={`flex h-11 w-12 items-center justify-center rounded-full transition ${
                   mode === key ? "bg-[#14171d] text-white" : "text-[#5f6875] hover:bg-black/5"
@@ -2615,6 +2645,27 @@ function DiaryFloatingMenu({
         </button>
       </div>
 
+
+      {mode === "doodle" && penOpen && !collapsed && (
+        <div
+          role="dialog"
+          aria-label={t("draw")}
+          className="fixed z-[46] max-h-[calc(100dvh-24px)] w-[272px] max-w-[calc(100vw-84px)] overflow-y-auto overscroll-contain rounded-[24px] border border-black/10 bg-[#fbfcfe]/95 p-2 shadow-[0_18px_44px_rgba(15,23,42,0.22)] backdrop-blur-xl"
+          style={{ left: penPanelLeft, top: penPanelTop, width: penPanelWidth }}
+        >
+          <div className="flex justify-end px-1 pt-0.5">
+            <button
+              type="button"
+              aria-label={t("close")}
+              onClick={() => setPenOpen(false)}
+              className="flex h-8 w-8 items-center justify-center rounded-full text-[#5f6875] transition hover:bg-black/5"
+            >
+              <X size={17} />
+            </button>
+          </div>
+          <PenToolbar {...pen} />
+        </div>
+      )}
 
       {panel === "paper" && (
         <div

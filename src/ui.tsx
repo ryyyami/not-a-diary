@@ -631,7 +631,7 @@ export function PenToolbar({
             max={18}
             value={Math.round(penWidth * 1000)}
             onChange={(e) => setPenWidth(Number(e.target.value) / 1000)}
-            className="h-11 min-w-[72px] flex-1 accent-[#14171d] sm:max-w-24 sm:flex-none"
+            className="h-11 min-w-[52px] flex-1 accent-[#14171d] sm:max-w-24 sm:flex-none"
           />
           <button
             type="button"
