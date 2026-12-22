@@ -1,0 +1,570 @@
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Brush, Eraser, Palette, Paperclip, PenLine, Sparkles, Spline, Trash2, Undo2, X } from "lucide-react";
+import {
+  PEN_COLORS,
+  POLAROID_SIZES,
+  STAMP,
+  drawTape,
+  parseNumberSticker,
+  parseTapeSticker,
+  type BrushKind,
+  type PolaroidSize,
+  type Stroke,
+} from "./lib";
+import { useLanguage } from "./i18n";
+
+/**
+ * A basic sticker (number circle / masking tape) drawn from its name, so
+ * it renders as a real sticker element without depending on the stored
+ * image blob. Fills its parent box; renders nothing for other stickers.
+ */
+export function BasicSticker({ name, className }: { name: string; className?: string }) {
+  const number = parseNumberSticker(name);
+  const tape = parseTapeSticker(name);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (canvas && ctx && tape) drawTape(ctx, canvas.width, canvas.height, tape);
+  }, [tape]);
+
+  if (number) {
+    return (
+      <span
+        aria-hidden="true"
+        className={`relative block h-full w-full ${className ?? ""}`}
+        style={{ containerType: "size" } as CSSProperties}
+      >
+        <span
+          className="absolute inset-0 m-auto flex aspect-square max-h-full max-w-full items-center justify-center rounded-full font-extrabold leading-none"
+          style={{
+            backgroundColor: number.circleColor,
+            color: number.numberColor,
+            fontSize: "min(52cqw, 52cqh)",
+          }}
+        >
+          {number.digit}
+        </span>
+      </span>
+    );
+  }
+  if (tape) {
+    return (
+      <canvas
+        ref={canvasRef}
+        width={560}
+        height={180}
+        aria-hidden="true"
+        className={`block h-full w-full object-contain ${className ?? ""}`}
+      />
+    );
+  }
+  return null;
+}
+
+
+/** Photograph of a real instant-film print, laid over the photo. */
+export function PolaroidFramePhoto({ size }: { size: PolaroidSize }) {
+  return (
+    <img
+      src={POLAROID_SIZES[size].frameUrl}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className="polaroid-frame-photo"
+    />
+  );
+}
+
+/**
+ * A postage stamp: perforated white edge, thin white margin, photo only.
+ * Children (e.g. a doodle layer) are laid over the whole stamp and get
+ * clipped by the same perforation mask. Fills its parent width.
+ */
+export function StampFrame({
+  imageUrl,
+  alt = "",
+  filterCss,
+  blank = false,
+  children,
+}: {
+  imageUrl?: string;
+  alt?: string;
+  filterCss?: string;
+  blank?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <span className="stamp-shadow block w-full">
+      <span
+        className="stamp-frame block w-full"
+        style={{
+          aspectRatio: `1 / ${STAMP.frameAspect}`,
+          padding: `${STAMP.pad}%`,
+        }}
+      >
+        {blank || !imageUrl ? (
+          <span
+            className="stamp-blank-photo block h-full w-full"
+            style={{ aspectRatio: STAMP.imageAspect }}
+          />
+        ) : (
+          <img
+            src={imageUrl}
+            alt={alt}
+            draggable={false}
+            loading="lazy"
+            className="block h-full w-full object-cover"
+            style={{ aspectRatio: STAMP.imageAspect, filter: filterCss }}
+          />
+        )}
+        {children}
+      </span>
+    </span>
+  );
+}
+
+export const FOLDER_COLORS = [
+  "#e3d3ae",
+  "#b5342c",
+  "#f2b8c6",
+  "#c9b8f0",
+  "#a8cdf0",
+  "#a8dcc0",
+  "#f2dd9b",
+  "#f4f1ea",
+  "#2b2f36",
+];
+
+function shadeHex(hex: string, factor: number): string {
+  const match = /^#([0-9a-fA-F]{6})$/.exec(hex);
+  if (!match?.[1]) return hex;
+  const value = parseInt(match[1], 16);
+  const channel = (shift: number) =>
+    Math.max(0, Math.min(255, Math.round(((value >> shift) & 0xff) * factor)));
+  return `#${[channel(16), channel(8), channel(0)]
+    .map((c) => c.toString(16).padStart(2, "0"))
+    .join("")}`;
+}
+
+/**
+ * A manila folder with no writing on it: tabbed back panel, stepped
+ * front panel, paper fiber, and optionally one image clipped on as a
+ * polaroid. The parent button provides the aspect box and caption.
+ */
+export function FolderVisual({
+  color,
+  coverUrl,
+}: {
+  color: string;
+  coverUrl?: string;
+}) {
+  const spec = POLAROID_SIZES.mini;
+  const safeColor = /^#[0-9a-fA-F]{6}$/.test(color) ? color : "#e3d3ae";
+  return (
+    <>
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 500 400"
+        preserveAspectRatio="none"
+        className="absolute inset-0 h-full w-full"
+      >
+        <path
+          d="M6 64 L26 64 L40 26 Q43 16 54 16 L188 16 Q199 16 204 27 L216 54 L490 54 Q500 54 500 64 L500 390 Q500 400 490 400 L10 400 Q0 400 0 390 L0 74 Q0 64 6 64 Z"
+          fill={shadeHex(safeColor, 0.88)}
+        />
+        <path
+          d="M0 92 Q0 82 12 82 L198 82 L228 108 Q234 113 244 113 L488 113 Q500 113 500 125 L500 390 Q500 400 490 400 L10 400 Q0 400 0 390 Z"
+          fill={safeColor}
+        />
+        <path
+          d="M12 82 L198 82 L228 108 L488 113"
+          fill="none"
+          stroke="rgba(0,0,0,0.14)"
+          strokeWidth="2"
+        />
+      </svg>
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 opacity-45 mix-blend-multiply"
+        style={{
+          backgroundImage: "var(--paper-fiber-image)",
+          backgroundSize: "640px auto",
+          clipPath:
+            "polygon(0 16%, 5% 16%, 8% 4%, 40% 4%, 43% 13.5%, 100% 13.5%, 100% 100%, 0 100%)",
+        }}
+      />
+      {coverUrl && (
+        <span className="absolute right-[6%] top-[24%] block w-[32%] rotate-[5deg]">
+          <span
+            className="polaroid-frame block w-full"
+            style={{
+              padding: `${spec.padTop}% ${spec.padSide}% ${spec.padBottom}%`,
+            }}
+          >
+            <img
+              src={coverUrl}
+              alt=""
+              className="polaroid-photo block w-full object-cover"
+              style={{ aspectRatio: spec.imageAspect }}
+              loading="lazy"
+              draggable={false}
+            />
+            <PolaroidFramePhoto size="mini" />
+          </span>
+          <Paperclip
+            aria-hidden="true"
+            size={26}
+            strokeWidth={1.6}
+            className="absolute -top-3 right-2 rotate-[24deg] text-[#8a94a3] drop-shadow-[0_1px_1px_rgba(15,23,42,0.35)]"
+          />
+        </span>
+      )}
+    </>
+  );
+}
+
+/** Folder color swatches, shown inside an opened folder's detail. */
+export function FolderColorPicker({
+  value,
+  onChange,
+  pending,
+}: {
+  value: string;
+  onChange: (color: string) => void;
+  pending?: boolean;
+}) {
+  const { t } = useLanguage();
+  const color = /^#[0-9a-fA-F]{6}$/.test(value) ? value : "#e3d3ae";
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="flex items-center gap-1 text-sm font-semibold">
+        <Palette size={15} /> {t("folderColor")}
+      </span>
+      {FOLDER_COLORS.map((preset) => (
+        <button
+          key={preset}
+          type="button"
+          aria-label={`${t("folderColor")} ${preset}`}
+          aria-pressed={color.toLowerCase() === preset}
+          disabled={pending}
+          onClick={() => onChange(preset)}
+          className={`h-7 w-7 shrink-0 rounded-full ring-1 ring-black/10 ${
+            color.toLowerCase() === preset
+              ? "outline-2 outline-offset-2 outline-[#14171d]"
+              : ""
+          }`}
+          style={{ backgroundColor: preset }}
+        />
+      ))}
+      <label
+        className="relative h-7 w-7 shrink-0 cursor-pointer overflow-hidden rounded-full ring-1 ring-black/10"
+        style={{
+          background:
+            "conic-gradient(#f87171,#fbbf24,#34d399,#60a5fa,#a78bfa,#f87171)",
+        }}
+      >
+        <input
+          type="color"
+          aria-label={t("folderColor")}
+          value={color}
+          onChange={(e) => onChange(e.target.value)}
+          className="absolute inset-0 cursor-pointer opacity-0"
+        />
+      </label>
+    </div>
+  );
+}
+
+export function Modal({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const { t } = useLanguage();
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#14171d]/45 p-0 sm:items-center sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      onClick={onClose}
+    >
+      <div
+        className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-[var(--bg)] p-4 pb-safe shadow-2xl sm:rounded-3xl sm:p-6"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-lg font-bold tracking-[-0.03em]">{title}</h2>
+          <button
+            type="button"
+            aria-label={t("close")}
+            onClick={onClose}
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white shadow-sm"
+          >
+            <X size={19} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function PenToolbar({
+  color,
+  setColor,
+  penWidth,
+  setPenWidth,
+  erasing,
+  setErasing,
+  brush,
+  setBrush,
+  strokes,
+  setStrokes,
+}: {
+  color: string;
+  setColor: (c: string) => void;
+  penWidth: number;
+  setPenWidth: (w: number) => void;
+  erasing: boolean;
+  setErasing: (v: boolean) => void;
+  brush: BrushKind;
+  setBrush: (b: BrushKind) => void;
+  strokes: Stroke[];
+  setStrokes: (s: Stroke[]) => void;
+}) {
+  const { t } = useLanguage();
+  // Rightmost palette slot is a color picker; the chosen color lives there.
+  const [customColor, setCustomColor] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem("pen-custom-color");
+      if (saved && /^#[0-9a-fA-F]{6}$/.test(saved)) return saved;
+    } catch {
+      // Blocked storage just means the slot starts at the default.
+    }
+    return "#ff8a00";
+  });
+  const customSelected = !erasing && color === customColor;
+  const brushes = [
+    { key: "pen", label: t("brushPen"), icon: PenLine },
+    { key: "glow", label: t("brushGlow"), icon: Sparkles },
+    { key: "wobble", label: t("brushWobble"), icon: Spline },
+    { key: "crayon", label: t("brushCrayon"), icon: Brush },
+  ] as const;
+  return (
+    <div className="flex flex-col gap-2 rounded-2xl border border-black/5 bg-white/75 px-3 py-2.5 shadow-sm backdrop-blur">
+      <div className="flex items-center gap-1">
+        {PEN_COLORS.map((c) => (
+          <button
+            key={c}
+            type="button"
+            aria-label={t("penColor", { color: c })}
+            aria-pressed={!erasing && color === c}
+            onClick={() => {
+              setColor(c);
+              setErasing(false);
+            }}
+            className={`h-[26px] w-[26px] shrink-0 rounded-full border-2 transition ${
+              !erasing && color === c ? "scale-110 border-[#14171d]" : "border-white shadow"
+            }`}
+            style={{ backgroundColor: c }}
+          />
+        ))}
+        <input
+          aria-label={t("customPenColor")}
+          title={t("customPenColor")}
+          type="color"
+          value={customColor}
+          onChange={(e) => {
+            const next = e.target.value;
+            setCustomColor(next);
+            setColor(next);
+            setErasing(false);
+            try {
+              window.localStorage.setItem("pen-custom-color", next);
+            } catch {
+              // The color still applies for this session.
+            }
+          }}
+          className={`h-[26px] w-[26px] shrink-0 cursor-pointer appearance-none rounded-full border-2 p-0 transition [&::-moz-color-swatch]:rounded-full [&::-moz-color-swatch]:border-none [&::-webkit-color-swatch]:rounded-full [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch-wrapper]:p-[5px] ${
+            customSelected ? "scale-110 border-[#14171d]" : "border-white shadow"
+          }`}
+          style={{
+            background:
+              "conic-gradient(#ff4d8d, #ff8a00, #ffd60a, #34c759, #0891b2, #315efb, #14171d, #ff4d8d)",
+          }}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <div
+          role="group"
+          aria-label={t("brush")}
+          className="flex items-center gap-0.5 rounded-full bg-black/[0.04] p-0.5"
+        >
+          {brushes.map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              type="button"
+              aria-label={label}
+              aria-pressed={!erasing && brush === key}
+              onClick={() => {
+                setBrush(key);
+                setErasing(false);
+              }}
+              className={`flex h-8 w-8 items-center justify-center rounded-full transition ${
+                !erasing && brush === key
+                  ? "bg-[#14171d] text-white shadow-sm"
+                  : "text-[#5f6875] hover:bg-black/5"
+              }`}
+            >
+              <Icon size={16} />
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <input
+            aria-label={t("penWeightLabel")}
+            type="range"
+            min={2}
+            max={18}
+            value={Math.round(penWidth * 1000)}
+            onChange={(e) => setPenWidth(Number(e.target.value) / 1000)}
+            className="w-12 accent-[#14171d] sm:w-20"
+          />
+          <button
+            type="button"
+            aria-label={t("eraser")}
+            aria-pressed={erasing}
+            onClick={() => setErasing(!erasing)}
+            className={`flex h-8 w-8 items-center justify-center rounded-full transition ${
+              erasing ? "bg-[#14171d] text-white" : "bg-[#f6d9e8] text-[#14171d]"
+            }`}
+          >
+            <Eraser size={15} />
+          </button>
+          <button
+            type="button"
+            aria-label={t("undoStroke")}
+            onClick={() => setStrokes(strokes.slice(0, -1))}
+            disabled={strokes.length === 0}
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#e2e9f2] text-[#14171d] transition disabled:opacity-40"
+          >
+            <Undo2 size={15} />
+          </button>
+          <button
+            type="button"
+            aria-label={t("clearDoodle")}
+            onClick={() => setStrokes([])}
+            disabled={strokes.length === 0}
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#e6ebf2] text-[#14171d] transition disabled:opacity-40"
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function EmptyNote({
+  title,
+  body,
+}: {
+  title: string;
+  body?: string;
+  plain?: boolean;
+}) {
+  return (
+    <div
+      className="relative mx-auto max-w-md rounded-2xl border border-dashed border-[#ccd5e1] bg-white px-6 py-10 text-center shadow-sm"
+    >
+      <div className="tape tape-sky -top-3 left-1/2 -translate-x-1/2 -rotate-3" />
+      <p className="text-lg font-bold tracking-[-0.03em]">{title}</p>
+      {body && <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">{body}</p>}
+    </div>
+  );
+}
+
+export const PASTELS = ["var(--pink)", "var(--lavender)", "var(--sky)", "var(--butter)", "var(--mint)"];
+
+const PAGE_BACKGROUND_PRESETS = [
+  "#ffffff",
+  "#e9edf3",
+  "#f6d9e8",
+  "#dedaff",
+  "#d3e7ff",
+  "#fef3c7",
+  "#d3f0e2",
+  "#14171d",
+];
+
+/**
+ * Small palette button that sets one tab page's background color:
+ * preset swatches plus a custom color well. Icon-only, like the rest
+ * of the chrome.
+ */
+export function TabBackgroundPicker({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (color: string) => void;
+}) {
+  const { t } = useLanguage();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        aria-label={t("pageBackground")}
+        title={t("pageBackground")}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex h-11 w-11 items-center justify-center rounded-full bg-white/85 text-[#14171d] shadow-sm ring-1 ring-black/5 backdrop-blur"
+      >
+        <Palette size={20} />
+      </button>
+      {open && (
+        <div className="absolute right-0 top-full z-30 mt-2 flex items-center gap-1.5 rounded-full bg-white/95 p-2 shadow-lg ring-1 ring-black/5 backdrop-blur">
+          {PAGE_BACKGROUND_PRESETS.map((color) => (
+            <button
+              key={color}
+              type="button"
+              aria-label={`${t("pageBackground")} ${color}`}
+              aria-pressed={value.toLowerCase() === color}
+              onClick={() => {
+                onChange(color);
+                setOpen(false);
+              }}
+              className={`h-7 w-7 shrink-0 rounded-full ring-1 ring-black/10 ${
+                value.toLowerCase() === color ? "outline-2 outline-offset-2 outline-[#14171d]" : ""
+              }`}
+              style={{ backgroundColor: color }}
+            />
+          ))}
+          <label
+            className="relative h-7 w-7 shrink-0 cursor-pointer overflow-hidden rounded-full ring-1 ring-black/10"
+            style={{
+              background:
+                "conic-gradient(#f87171,#fbbf24,#34d399,#60a5fa,#a78bfa,#f87171)",
+            }}
+          >
+            <input
+              type="color"
+              aria-label={t("pageBackground")}
+              value={/^#[0-9a-fA-F]{6}$/.test(value) ? value : "#e9edf3"}
+              onChange={(e) => onChange(e.target.value)}
+              className="absolute inset-0 cursor-pointer opacity-0"
+            />
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
