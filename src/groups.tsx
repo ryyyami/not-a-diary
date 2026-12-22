@@ -11,7 +11,13 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { api, type ApiResponse } from "./api";
+import { api, resolveSyncConflict, syncAfterSignIn, type ApiResponse } from "./api";
+import { checkUsername, login, logout, serverEnabled, session, signup, ServerError } from "./supabase";
+import {
+  createServerGroup, deleteServerPost, joinServerGroup, leaveServerGroup,
+  listMyGroups, regenerateInviteCode, removeServerGroupMember, sharePost,
+  updateServerGroupFolderColor,
+} from "./groups-server";
 import { prepareImage } from "./lib";
 import { FolderColorPicker, FolderVisual, Modal, PASTELS, TabBackgroundPicker } from "./ui";
 import { displayName, errorMessage, useLanguage, type Language, type Translate } from "./i18n";
@@ -19,7 +25,7 @@ import { displayName, errorMessage, useLanguage, type Language, type Translate }
 const FIELDS: any = new Proxy({}, { get: () => new Proxy({}, { get: () => ({}) }) });
 
 type GroupsData = ApiResponse<typeof api, "getGroups">;
-type Group = GroupsData["groups"][number];
+type Group = any; // local (number ids) or server (uuid ids), same shape
 
 function errMsg(e: unknown, lang: Language, t: Translate): string {
   return errorMessage(e, lang, t);
@@ -80,12 +86,31 @@ export function GroupTab({
 }) {
   const { lang, t } = useLanguage();
   const queryClient = useQueryClient();
+  const [authTick, setAuthTick] = useState(0);
+  const signedIn = session.signedIn;
   const groupsQuery = useQuery({
-    queryKey: ["groups"],
-    queryFn: () =>
-      api.getGroups({
+    queryKey: ["groups", signedIn, authTick],
+    queryFn: async (): Promise<any> => {
+      if (signedIn) {
+        const serverGroups = await listMyGroups();
+        return {
+          isOwner: true,
+          profile: { nickname: session.username, personalCode: "" },
+          pendingInvites: [],
+          groups: serverGroups.map((g) => ({
+            ...g,
+            inviteCode: g.inviteCode ?? "",
+            members: g.members.map((m) => ({
+              id: m.username, nickname: m.username, personalCode: "",
+              pending: false, joinedAt: m.joinedAt, isOwner: m.isOwner,
+            })),
+          })),
+        };
+      }
+      return api.getGroups({
         personalCode: window.localStorage.getItem("scrapbook-personal-code") ?? undefined,
-      }),
+      });
+    },
   });
   const data = groupsQuery.data;
   const local = useLocalIdentity();
@@ -94,7 +119,7 @@ export function GroupTab({
   const [joinCode, setJoinCode] = useState("");
   const [joinError, setJoinError] = useState("");
   const [groupNameError, setGroupNameError] = useState("");
-  const [openGroupId, setOpenGroupId] = useState<number | null>(null);
+  const [openGroupId, setOpenGroupId] = useState<string | number | null>(null);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["groups"] });
 
@@ -113,7 +138,7 @@ export function GroupTab({
     onError: (e) => showNotice(errMsg(e, lang, t)),
   });
   const createGroup = useMutation({
-    mutationFn: () => api.createGroup({ name: newGroupName.trim() }),
+    mutationFn: async (): Promise<any> => signedIn ? createServerGroup(newGroupName.trim()) : api.createGroup({ name: newGroupName.trim() }),
     onSuccess: async (res) => {
       await invalidate();
       setNewGroupName("");
@@ -122,12 +147,9 @@ export function GroupTab({
     onError: (e) => showNotice(errMsg(e, lang, t)),
   });
   const joinGroup = useMutation({
-    mutationFn: () =>
-      api.joinGroup({
-        inviteCode: joinCode.trim(),
-        nickname: nickname.trim(),
-        personalCode,
-      }),
+    mutationFn: async (): Promise<any> => signedIn
+      ? joinServerGroup(joinCode.trim())
+      : api.joinGroup({ inviteCode: joinCode.trim(), nickname: nickname.trim(), personalCode }),
     onSuccess: async (res) => {
       await invalidate();
       setJoinCode("");
@@ -157,7 +179,7 @@ export function GroupTab({
       setJoinError(t("inviteCodeError"));
       return;
     }
-    if (!nickname.trim()) {
+    if (!signedIn && !nickname.trim()) {
       setJoinError(t("nicknameFirstError"));
       return;
     }
@@ -173,7 +195,7 @@ export function GroupTab({
 
       {data.pendingInvites.length > 0 && (
         <div className="mb-4 space-y-2">
-          {data.pendingInvites.map((invite, i) => (
+          {data.pendingInvites.map((invite: any, i: number) => (
             <p
               key={`${invite.groupName}-${i}`}
               className="rounded-2xl bg-white px-4 py-3 text-sm font-semibold shadow-sm ring-1 ring-[var(--border)]"
@@ -185,6 +207,9 @@ export function GroupTab({
       )}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
+        {serverEnabled ? (
+          <AuthPanel showNotice={showNotice} onAuthChange={() => setAuthTick((n) => n + 1)} />
+        ) : (
         <div className="relative w-full max-w-[360px] rounded-3xl border-2 border-[var(--border)] bg-white p-4 shadow-sm sm:p-5">
           <div className="tape -top-3 left-8 -rotate-3" />
           <p className="flex items-center gap-1.5 text-lg font-bold tracking-[-0.03em]">
@@ -252,9 +277,10 @@ export function GroupTab({
             )}
           </div>
         </div>
+        )}
 
         <div className="space-y-4">
-          {data.isOwner && (
+          {(!serverEnabled || signedIn) && data.isOwner && (
             <div className="relative rounded-3xl bg-white p-4 shadow-sm sm:p-5">
               <p className="flex items-center gap-1.5 text-lg font-bold tracking-[-0.03em]">
                 <Plus size={19} className="text-[var(--accent)]" /> {t("newGroup")}
@@ -328,7 +354,7 @@ export function GroupTab({
 
       {data.groups.length > 0 && (
         <div className="mt-6 grid grid-cols-1 gap-x-5 gap-y-7 sm:grid-cols-2 xl:grid-cols-3">
-          {data.groups.map((group) => (
+          {data.groups.map((group: any) => (
             <GroupFolder
               key={group.id}
               group={group}
@@ -339,7 +365,7 @@ export function GroupTab({
       )}
       {openGroupId !== null &&
         (() => {
-          const openGroup = data.groups.find((group) => group.id === openGroupId);
+          const openGroup = data.groups.find((group: any) => group.id === openGroupId);
           if (!openGroup) return null;
           return (
             <Modal title={openGroup.name} onClose={() => setOpenGroupId(null)}>
@@ -347,6 +373,7 @@ export function GroupTab({
                 group={openGroup}
                 index={0}
                 isOwner={data.isOwner}
+                server={signedIn}
                 myNickname={nickname}
                 showNotice={showNotice}
               />
@@ -393,15 +420,18 @@ function GroupCard({
   group,
   index,
   isOwner,
+  server = false,
   myNickname,
   showNotice,
 }: {
   group: Group;
   index: number;
   isOwner: boolean;
+  server?: boolean;
   myNickname: string;
   showNotice: (msg: string) => void;
 }) {
+  const groupIsOwner = server ? Boolean(group.isOwner) : isOwner;
   const { lang, t } = useLanguage();
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -410,7 +440,7 @@ function GroupCard({
   const [inviteNickname, setInviteNickname] = useState("");
   const [inviteError, setInviteError] = useState("");
   const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
-  const [confirmDeletePost, setConfirmDeletePost] = useState<number | null>(null);
+  const [confirmDeletePost, setConfirmDeletePost] = useState<string | number | null>(null);
   const [uploading, setUploading] = useState(false);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["groups"] });
@@ -430,7 +460,9 @@ function GroupCard({
     onError: (e) => showNotice(errMsg(e, lang, t)),
   });
   const removeMember = useMutation({
-    mutationFn: (memberId: number) => api.removeMember({ memberId }),
+    mutationFn: async (memberId: string | number): Promise<any> => server
+      ? removeServerGroupMember(group.id, String(memberId))
+      : api.removeMember({ memberId: memberId as number }),
     onSuccess: async () => {
       await invalidate();
       showNotice(t("memberRemoved"));
@@ -438,15 +470,16 @@ function GroupCard({
     onError: (e) => showNotice(errMsg(e, lang, t)),
   });
   const setFolderColor = useMutation({
-    mutationFn: (folderColor: string) =>
-      api.updateGroupFolderColor({ groupId: group.id, folderColor }),
+    mutationFn: async (folderColor: string): Promise<any> => server
+      ? updateServerGroupFolderColor(group.id, folderColor)
+      : api.updateGroupFolderColor({ groupId: group.id, folderColor }),
     onSuccess: async () => {
       await invalidate();
     },
     onError: (e) => showNotice(errMsg(e, lang, t)),
   });
   const deleteGroup = useMutation({
-    mutationFn: () => api.deleteGroup({ groupId: group.id }),
+    mutationFn: async (): Promise<any> => server ? leaveServerGroup(group.id) : api.deleteGroup({ groupId: group.id }),
     onSuccess: async () => {
       await invalidate();
       showNotice(t("groupDeleted"));
@@ -454,7 +487,9 @@ function GroupCard({
     onError: (e) => showNotice(errMsg(e, lang, t)),
   });
   const deletePost = useMutation({
-    mutationFn: (id: number) => api.deleteGroupPost({ id }),
+    mutationFn: async (id: string | number): Promise<any> => server
+      ? deleteServerPost(String(id))
+      : api.deleteGroupPost({ id: id as number }),
     onSuccess: async () => {
       await invalidate();
       setConfirmDeletePost(null);
@@ -469,12 +504,16 @@ function GroupCard({
     setUploading(true);
     try {
       const prepared = await prepareImage(file, 1200, "jpeg");
-      await api.addGroupPost({
-        groupId: group.id,
-        image: { dataBase64: prepared.dataBase64, mimeType: prepared.mimeType },
-        caption: caption.trim(),
-        authorName: myNickname.trim(),
-      });
+      if (server) {
+        await sharePost(group.id, `data:${prepared.mimeType};base64,${prepared.dataBase64}`, caption.trim());
+      } else {
+        await api.addGroupPost({
+          groupId: group.id,
+          image: { dataBase64: prepared.dataBase64, mimeType: prepared.mimeType },
+          caption: caption.trim(),
+          authorName: myNickname.trim(),
+        });
+      }
       await invalidate();
       setCaption("");
       showNotice(t("finishedSharedToGroup"));
@@ -495,6 +534,7 @@ function GroupCard({
         <h3 className="flex items-center gap-1.5 text-2xl font-bold tracking-[-0.04em]">
           <Users size={22} className="text-[var(--accent)]" /> {group.name}
         </h3>
+        {group.inviteCode && (
         <button
           type="button"
           aria-label={t("copyInviteCode", { group: group.name })}
@@ -503,14 +543,15 @@ function GroupCard({
         >
           <Ticket size={14} /> {group.inviteCode} <Copy size={13} />
         </button>
-        {isOwner &&
+        )}
+        {(server || isOwner) &&
           (confirmDeleteGroup ? (
             <button
               type="button"
               onClick={() => deleteGroup.mutate()}
               className="ml-auto rounded-full bg-[#e11d48] px-3.5 py-1.5 font-hand text-base text-white"
             >
-              {t("deleteGroupConfirm")}
+              {server && !groupIsOwner ? t("leaveGroupConfirm") : t("deleteGroupConfirm")}
             </button>
           ) : (
             <button
@@ -533,7 +574,7 @@ function GroupCard({
       </div>
 
       <div className="mt-3 flex flex-wrap gap-1.5" aria-label={t("groupMembers")}>
-        {group.members.map((member, i) => (
+        {group.members.map((member: any, i: number) => (
           <span
             key={member.id}
             className="flex items-center gap-1 rounded-full px-2.5 py-0.5 font-hand text-base"
@@ -546,7 +587,7 @@ function GroupCard({
               </span>
             )}
             {member.pending && <span className="text-xs text-[var(--dim)]">{t("inviting")}</span>}
-            {isOwner && (
+            {groupIsOwner && member.nickname !== myNickname && (
               <button
                 type="button"
                 aria-label={t("removeMember", { name: displayName(member.nickname, t) })}
@@ -560,7 +601,7 @@ function GroupCard({
         ))}
       </div>
 
-      {isOwner && (
+      {!server && isOwner && (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl bg-white px-3 py-2.5 ring-1 ring-[var(--border)]">
           <UserPlus size={17} className="text-[var(--dim)]" />
           <input
@@ -608,7 +649,7 @@ function GroupCard({
         </p>
       ) : (
         <div className="mt-4 columns-2 gap-3 md:columns-3">
-          {group.posts.map((post) => (
+          {group.posts.map((post: any) => (
             <figure
               key={post.id}
               className="relative mb-3 break-inside-avoid overflow-hidden rounded-2xl shadow-sm"
@@ -677,5 +718,129 @@ function GroupCard({
         />
       </div>
     </article>
+  );
+}
+
+function AuthPanel({ showNotice, onAuthChange }: { showNotice: (m: string) => void; onAuthChange: () => void }) {
+  const { t } = useLanguage();
+  const queryClient = useQueryClient();
+  const [mode, setMode] = useState<"signup" | "login">("signup");
+  const [username, setUsername] = useState(session.username || localStorage.getItem("scrapbook-nickname") || "");
+  const [pin, setPin] = useState("");
+  const [availability, setAvailability] = useState<"" | "checking" | "available" | "taken" | "invalid">("");
+  const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const signedIn = session.signedIn;
+
+  useEffect(() => {
+    const onConflict = () => setConflict(true);
+    window.addEventListener("not-a-diary-sync-conflict", onConflict);
+    return () => window.removeEventListener("not-a-diary-sync-conflict", onConflict);
+  }, []);
+
+  useEffect(() => {
+    if (signedIn || mode !== "signup" || !username.trim()) { setAvailability(""); return; }
+    setAvailability("checking");
+    const timer = setTimeout(() => {
+      checkUsername(username.trim())
+        .then((r) => setAvailability(r.available ? "available" : r.reason === "taken" ? "taken" : "invalid"))
+        .catch(() => setAvailability(""));
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [username, mode, signedIn]);
+
+  const finishAuth = async (name: string) => {
+    mirrorNickname(name);
+    const result = await syncAfterSignIn();
+    await queryClient.invalidateQueries();
+    onAuthChange();
+    if (result === "uploaded") showNotice(t("syncedUp"));
+    else if (result === "downloaded") showNotice(t("syncedDown"));
+  };
+
+  const submit = async () => {
+    if (!username.trim() || !/^[0-9]{4,8}$/.test(pin)) { showNotice(t("authFailed")); return; }
+    setBusy(true);
+    try {
+      const result = mode === "signup"
+        ? await signup(username.trim(), pin)
+        : await login(username.trim(), pin);
+      setPin("");
+      await finishAuth(result.username);
+    } catch (e) {
+      const code = e instanceof ServerError ? e.code : "";
+      showNotice(code === "account_locked" ? t("accountLocked") : code === "username_taken" ? t("idTaken") : t("authFailed"));
+    } finally { setBusy(false); }
+  };
+
+  const resolve = async (which: "overwrite" | "download") => {
+    setBusy(true);
+    const ok = await resolveSyncConflict(which);
+    setBusy(false);
+    if (ok) { setConflict(false); await queryClient.invalidateQueries(); onAuthChange(); }
+  };
+
+  return (
+    <div className="relative w-full max-w-[360px] rounded-3xl border-2 border-[var(--border)] bg-white p-4 shadow-sm sm:p-5">
+      <div className="tape -top-3 left-8 -rotate-3" />
+      <p className="flex items-center gap-1.5 text-lg font-bold tracking-[-0.03em]">
+        <KeyRound size={19} className="text-[var(--accent)]" /> {t("account")}
+      </p>
+      {conflict && (
+        <div role="alert" className="mt-3 rounded-2xl bg-[var(--pink)] px-3 py-2.5 text-sm font-semibold">
+          <p>{t("syncConflict")}</p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" disabled={busy} onClick={() => void resolve("overwrite")} className="rounded-full bg-[#14171d] px-3 py-1 text-white disabled:opacity-50">{t("keepMine")}</button>
+            <button type="button" disabled={busy} onClick={() => void resolve("download")} className="rounded-full bg-white px-3 py-1 disabled:opacity-50">{t("useTheirs")}</button>
+          </div>
+        </div>
+      )}
+      {signedIn ? (
+        <>
+          <p className="mt-2 text-sm text-[var(--dim)]">{t("signedInAs", { name: session.username })}</p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={async () => { setBusy(true); await logout(); setBusy(false); await queryClient.invalidateQueries(); onAuthChange(); }}
+            className="mt-3 rounded-full bg-[#14171d] px-5 py-2 font-hand text-lg text-white disabled:opacity-50"
+          >
+            {t("logOut")}
+          </button>
+        </>
+      ) : (
+        <>
+          <p className="mt-1 text-sm text-[var(--dim)]">{t("signInHint")}</p>
+          <div className="mt-3 flex gap-2">
+            {(["signup", "login"] as const).map((m) => (
+              <button key={m} type="button" onClick={() => setMode(m)}
+                className={`rounded-full px-4 py-1.5 font-hand text-lg ${mode === m ? "bg-[#14171d] text-white" : "bg-[var(--sky)]"}`}>
+                {m === "signup" ? t("signUp") : t("logIn")}
+              </button>
+            ))}
+          </div>
+          <label className="mt-3 block">
+            <span className="text-sm font-semibold">{t("username")}</span>
+            <input aria-label={t("username")} value={username} autoComplete="username"
+              onChange={(e) => setUsername(e.target.value)} placeholder="e.g. Ryangki"
+              className="mt-1 w-full rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-hand text-xl outline-none focus:border-[var(--accent)]" />
+          </label>
+          {mode === "signup" && availability && (
+            <p role="status" className={`mt-1 text-sm font-bold ${availability === "available" ? "text-emerald-600" : "text-[#e11d48]"}`}>
+              {availability === "checking" ? t("checkingId") : availability === "available" ? t("idAvailable") : availability === "taken" ? t("idTaken") : t("idInvalid")}
+            </p>
+          )}
+          <label className="mt-3 block">
+            <span className="text-sm font-semibold">{t("pin")}</span>
+            <input aria-label={t("pin")} value={pin} inputMode="numeric" type="password" autoComplete={mode === "signup" ? "new-password" : "current-password"}
+              onChange={(e) => setPin(e.target.value.replace(/[^0-9]/g, "").slice(0, 8))} placeholder={t("pinPlaceholder")}
+              className="mt-1 w-full rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-mono text-lg tracking-widest outline-none focus:border-[var(--accent)]" />
+          </label>
+          <button type="button" disabled={busy || (mode === "signup" && availability === "taken")} onClick={() => void submit()}
+            className="mt-3 rounded-full bg-[#14171d] px-5 py-2 font-hand text-lg text-white disabled:opacity-50">
+            {mode === "signup" ? t("signUp") : t("logIn")}
+          </button>
+        </>
+      )}
+    </div>
   );
 }

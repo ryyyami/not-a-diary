@@ -1,7 +1,12 @@
-// Local-only data layer for the static (GitHub Pages) build.
-// Same action names/shapes as the original server actions, but everything
-// is stored in this browser's IndexedDB. Images are kept as data URLs.
-// There is no account, sync, sharing, or AI in this build — see README.
+// Data layer for the static (GitHub Pages) build.
+// Same action names/shapes as the original server actions. Everything is
+// stored in this browser's IndexedDB first (offline-safe), images as data
+// URLs. When src/config.ts has Supabase values AND the user is signed in,
+// the personal data (everything except local groups) also syncs to the
+// server via RPC — see supabase-schema.sql and src/supabase.ts.
+// Without config or sign-in this stays exactly the local-only build.
+
+import { rpc, serverEnabled, session } from "./supabase";
 
 type ImageInput = { dataBase64: string; mimeType: string };
 type Stroke = { color: string; width: number; erase: boolean; brush?: "pen" | "glow" | "wobble" | "crayon"; points: [number, number][] };
@@ -59,7 +64,100 @@ async function save(): Promise<void> {
     });
   });
   await writeChain;
+  schedulePush();
 }
+
+// ---------------------------------------------------------------------------
+// Server sync (only when config is filled and signed in)
+// Personal data syncs as one JSON document; groups live in server tables
+// and are handled by the group RPCs, so local `groups` never uploads.
+// ---------------------------------------------------------------------------
+
+let pushTimer: ReturnType<typeof setTimeout> | null = null;
+let pushInFlight = false;
+let pushQueued = false;
+
+function personalSnapshot(db: Db): Record<string, unknown> {
+  const { groups: _localGroups, ...personal } = db;
+  return personal as Record<string, unknown>;
+}
+
+function schedulePush(): void {
+  if (!session.signedIn) return;
+  if (pushTimer) clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => { void pushToServer(); }, 1500);
+}
+
+export async function pushToServer(force = false): Promise<"ok" | "conflict" | "skipped" | "error"> {
+  if (!session.signedIn || !cache) return "skipped";
+  if (pushInFlight) { pushQueued = true; return "skipped"; }
+  pushInFlight = true;
+  try {
+    const result = await rpc<{ ok: boolean; conflict?: boolean; updatedAt: string }>("save_my_data", {
+      p_token: session.token,
+      p_data: personalSnapshot(cache),
+      // force = first upload after signup / explicit overwrite choice
+      p_expected_updated_at: force ? null : session.syncedAt,
+    });
+    if (result.ok) {
+      session.saveSyncedAt(result.updatedAt);
+      return "ok";
+    }
+    // Another device saved first. Keep local edits; UI offers overwrite/download.
+    try { window.dispatchEvent(new Event("not-a-diary-sync-conflict")); } catch { /* ignore */ }
+    return "conflict";
+  } catch {
+    return "error"; // offline etc. — local copy is safe, next save retries
+  } finally {
+    pushInFlight = false;
+    if (pushQueued) { pushQueued = false; schedulePush(); }
+  }
+}
+
+// Call right after signup/login.
+// - Server empty + local data exists  → upload local (migration).
+// - Server has data                   → download, replacing local personal
+//   data (local groups are kept; server groups come from list_my_groups).
+// Returns what happened so the UI can tell the user.
+export async function syncAfterSignIn(): Promise<"uploaded" | "downloaded" | "skipped" | "error"> {
+  if (!session.signedIn) return "skipped";
+  try {
+    const db = await load();
+    const remote = await rpc<{ data: Record<string, unknown>; updatedAt: string }>("get_my_data", {
+      p_token: session.token,
+    });
+    const remoteEmpty = !remote.data || Object.keys(remote.data).length === 0;
+    const localHasData =
+      db.polaroids.length > 0 || db.stickers.length > 0 || (db.stamps?.length ?? 0) > 0 ||
+      db.ideas.length > 0 || Object.keys(db.diary).length > 0;
+    if (remoteEmpty) {
+      if (!localHasData) { session.saveSyncedAt(remote.updatedAt); return "skipped"; }
+      const pushed = await pushToServer(true);
+      return pushed === "ok" ? "uploaded" : "error";
+    }
+    cache = { ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups };
+    session.saveSyncedAt(remote.updatedAt);
+    await save();
+    return "downloaded";
+  } catch {
+    return "error";
+  }
+}
+
+export async function resolveSyncConflict(mode: "overwrite" | "download"): Promise<boolean> {
+  if (!session.signedIn) return false;
+  if (mode === "overwrite") return (await pushToServer(true)) === "ok";
+  try {
+    const db = await load();
+    const remote = await rpc<{ data: Record<string, unknown>; updatedAt: string }>("get_my_data", { p_token: session.token });
+    cache = { ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups };
+    session.saveSyncedAt(remote.updatedAt);
+    await save();
+    return true;
+  } catch { return false; }
+}
+
+export { serverEnabled };
 function nextId(db: Db, kind: string): number { db.seq[kind] = (db.seq[kind] ?? 0) + 1; return db.seq[kind]; }
 const dataUrl = (img: ImageInput) => `data:${img.mimeType};base64,${img.dataBase64}`;
 const now = () => new Date().toISOString();

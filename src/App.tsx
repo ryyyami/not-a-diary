@@ -46,6 +46,8 @@ import {
   StickerDrawer,
 } from "./boards";
 import { GroupTab } from "./groups";
+import { session } from "./supabase";
+import { listMyGroups, sharePost } from "./groups-server";
 import { StampTab } from "./stamps";
 import { DoodleCanvas } from "./canvas";
 import {
@@ -197,13 +199,18 @@ export function App() {
   });
   const state = stateQuery.data;
   const groupsQuery = useQuery({
-    queryKey: ["groups"],
-    queryFn: () =>
-      api.getGroups({
+    queryKey: ["groups", session.signedIn],
+    queryFn: async (): Promise<any> => {
+      if (session.signedIn) {
+        const serverGroups = await listMyGroups();
+        return { isOwner: true, profile: { nickname: session.username, personalCode: "" }, pendingInvites: [], groups: serverGroups };
+      }
+      return api.getGroups({
         personalCode: window.localStorage.getItem("scrapbook-personal-code") ?? undefined,
-      }),
+      });
+    },
   });
-  const myGroups = (groupsQuery.data?.groups ?? []).map((g) => ({ id: g.id, name: g.name }));
+  const myGroups = (groupsQuery.data?.groups ?? []).map((g: any) => ({ id: g.id, name: g.name }));
 
   const nickname = (storedNickname.trim() || groupsQuery.data?.profile.nickname || "").trim();
   const ideaVisible = APPROVED_IDEA_NICKNAMES.some(
@@ -233,7 +240,7 @@ export function App() {
   const groupBadgeCount =
     groupSeenAt === null || tab === "group"
       ? 0
-      : (groupsQuery.data?.groups ?? []).reduce((count, group) => {
+      : (groupsQuery.data?.groups ?? []).reduce((count: number, group: any) => {
           let next = count;
           if (Date.parse(group.createdAt) > groupSeenAt) next += 1;
           for (const member of group.members) {
@@ -245,7 +252,7 @@ export function App() {
           return next;
         }, 0) +
         (groupsQuery.data?.pendingInvites ?? []).filter(
-          (invite) => Date.parse(invite.invitedAt) > groupSeenAt,
+          (invite: any) => Date.parse(invite.invitedAt) > groupSeenAt,
         ).length;
   const openTab = (next: Tab) => {
     if (next === "group") {
@@ -600,7 +607,7 @@ function DiaryTab({
   setPageId: (p: string) => void;
   selectDiaryPage: (d: string, p: string) => void;
   showNotice: (msg: string) => void;
-  groups: { id: number; name: string }[];
+  groups: { id: string | number; name: string }[];
   orientation: Orientation;
   onOrientationChange: (orientation: Orientation) => Promise<void>;
 } & BackgroundControls) {
@@ -787,7 +794,7 @@ function DiaryEditor({
   entry: DiaryEntry | null;
   paper: DiaryPaper;
   showNotice: (msg: string) => void;
-  groups: { id: number; name: string }[];
+  groups: { id: string | number; name: string }[];
   orientation: Orientation;
   onOrientationChange: (orientation: Orientation) => Promise<void>;
 } & BackgroundControls) {
@@ -815,7 +822,7 @@ function DiaryEditor({
   const [brush, setBrush] = useState<BrushKind>("pen");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [shareGroupId, setShareGroupId] = useState<number | null>(null);
+  const [shareGroupId, setShareGroupId] = useState<string | number | null>(null);
   const [sharing, setSharing] = useState(false);
   const pageRef = useRef<HTMLDivElement>(null);
   // Pinch zoom / two-finger pan of the whole page. Content coordinates
@@ -1357,12 +1364,18 @@ function DiaryEditor({
     try {
       const canvas = await renderDiaryExport({ date, items: exportItems(), doodle, orientation, paper, lang });
       const firstText = items.find((i) => i.kind === "text" && (i.text ?? "").trim())?.text?.trim();
-      await api.addGroupPost({
-        groupId,
-        image: canvasToJpegBase64(canvas),
-        caption: firstText?.split("\n")[0]?.slice(0, 60) || prettyDate(date, lang),
-        authorName: "",
-      });
+      const caption = firstText?.split("\n")[0]?.slice(0, 60) || prettyDate(date, lang);
+      if (session.signedIn) {
+        const img = canvasToJpegBase64(canvas);
+        await sharePost(String(groupId), `data:${img.mimeType};base64,${img.dataBase64}`, caption);
+      } else {
+        await api.addGroupPost({
+          groupId: groupId as number,
+          image: canvasToJpegBase64(canvas),
+          caption,
+          authorName: "",
+        });
+      }
       await queryClient.invalidateQueries({ queryKey: ["groups"] });
       const groupName = groups.find((g) => g.id === groupId)?.name ?? t("tabGroups");
       showNotice(t("sharedToGroup", { group: groupName }));
@@ -2028,7 +2041,7 @@ function DiaryEditor({
             <select
               aria-label={t("shareGroup")}
               value={shareGroupId ?? groups[0]?.id ?? ""}
-              onChange={(e) => setShareGroupId(Number(e.target.value))}
+              onChange={(e) => setShareGroupId(e.target.value)}
               className="rounded-full border border-black/10 bg-white px-3 py-1.5 text-sm font-semibold outline-none"
             >
               {groups.map((g) => (
