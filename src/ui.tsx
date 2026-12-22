@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Brush, Eraser, Palette, Paperclip, PenLine, Sparkles, Spline, Trash2, Undo2, X } from "lucide-react";
+import { Brush, Eraser, Move, Palette, Paperclip, PenLine, Sparkles, Spline, Trash2, Undo2, X } from "lucide-react";
 import {
   PEN_COLORS,
   POLAROID_SIZES,
@@ -8,6 +8,7 @@ import {
   parseNumberSticker,
   parseTapeSticker,
   type BrushKind,
+  type PhotoAdjust,
   type PolaroidSize,
   type Stroke,
 } from "./lib";
@@ -87,12 +88,18 @@ export function StampFrame({
   alt = "",
   filterCss,
   blank = false,
+  adjust,
+  onAdjust,
+  adjustActive = false,
   children,
 }: {
   imageUrl?: string;
   alt?: string;
   filterCss?: string;
   blank?: boolean;
+  adjust?: PhotoAdjust;
+  onAdjust?: (a: PhotoAdjust) => void;
+  adjustActive?: boolean;
   children?: ReactNode;
 }) {
   return (
@@ -109,16 +116,19 @@ export function StampFrame({
             className="stamp-blank-photo block h-full w-full"
             style={{ aspectRatio: STAMP.imageAspect }}
           />
-        ) : (
-          <img
-            src={imageUrl}
-            alt={alt}
-            draggable={false}
-            loading="lazy"
-            className="block h-full w-full object-cover"
-            style={{ aspectRatio: STAMP.imageAspect, filter: filterCss }}
-          />
-        )}
+        ) : adjust && onAdjust ? (
+            <AdjustablePhoto src={imageUrl} alt={alt} aspectRatio={STAMP.imageAspect} filterCss={filterCss} adjust={adjust} onChange={onAdjust} active={adjustActive} />
+          ) : (
+            <img
+              src={imageUrl}
+              alt={alt}
+              draggable={false}
+              loading="lazy"
+              className="block h-full w-full object-cover"
+              style={{ aspectRatio: STAMP.imageAspect, filter: filterCss }}
+            />
+          )
+        }
         {children}
       </span>
     </span>
@@ -271,6 +281,93 @@ export function FolderColorPicker({
           value={color}
           onChange={(e) => onChange(e.target.value)}
           className="absolute inset-0 cursor-pointer opacity-0"
+        />
+      </label>
+    </div>
+  );
+}
+
+/**
+ * Photo inside a print frame with adjustable framing. When `active`,
+ * drag moves the photo and two-finger pinch zooms it; margins left by
+ * zooming out or moving show white, matching the baked save.
+ */
+export function AdjustablePhoto({
+  src, alt, aspectRatio, filterCss, adjust, onChange, active,
+}: {
+  src: string; alt: string; aspectRatio: string; filterCss?: string;
+  adjust: PhotoAdjust; onChange: (a: PhotoAdjust) => void; active: boolean;
+}) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef<{ dist: number; zoom: number } | null>(null);
+  const clamp = (a: PhotoAdjust): PhotoAdjust => ({
+    zoom: Math.max(0.4, Math.min(3, a.zoom)),
+    x: Math.max(-0.8, Math.min(0.8, a.x)),
+    y: Math.max(-0.8, Math.min(0.8, a.y)),
+  });
+  return (
+    <div
+      ref={boxRef}
+      className="relative w-full overflow-hidden bg-white"
+      style={{ aspectRatio, touchAction: active ? "none" : undefined, cursor: active ? "grab" : undefined }}
+      onPointerDown={active ? (e) => {
+        (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointers.current.size === 2) {
+          const [a, b] = [...pointers.current.values()];
+          gesture.current = { dist: Math.hypot(a!.x - b!.x, a!.y - b!.y), zoom: adjust.zoom };
+        }
+      } : undefined}
+      onPointerMove={active ? (e) => {
+        const prev = pointers.current.get(e.pointerId);
+        if (!prev) return;
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const rect = boxRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        if (pointers.current.size === 2 && gesture.current) {
+          const [a, b] = [...pointers.current.values()];
+          const dist = Math.hypot(a!.x - b!.x, a!.y - b!.y);
+          if (gesture.current.dist > 0) onChange(clamp({ ...adjust, zoom: gesture.current.zoom * (dist / gesture.current.dist) }));
+        } else if (pointers.current.size === 1) {
+          onChange(clamp({ ...adjust, x: adjust.x + (e.clientX - prev.x) / rect.width, y: adjust.y + (e.clientY - prev.y) / rect.height }));
+        }
+      } : undefined}
+      onPointerUp={active ? (e) => { pointers.current.delete(e.pointerId); if (pointers.current.size < 2) gesture.current = null; } : undefined}
+      onPointerCancel={active ? (e) => { pointers.current.delete(e.pointerId); gesture.current = null; } : undefined}
+    >
+      <img
+        src={src} alt={alt} draggable={false}
+        className="absolute inset-0 h-full w-full object-cover"
+        style={{ filter: filterCss, transform: `translate(${adjust.x * 100}%, ${adjust.y * 100}%) scale(${adjust.zoom})` }}
+      />
+    </div>
+  );
+}
+
+/** Move-photo toggle + zoom slider row for the creation editors. */
+export function PhotoAdjustControls({
+  adjust, onChange, active, onToggle,
+}: {
+  adjust: PhotoAdjust; onChange: (a: PhotoAdjust) => void;
+  active: boolean; onToggle: () => void;
+}) {
+  const { t } = useLanguage();
+  return (
+    <div className="mt-3 flex items-center gap-3">
+      <button
+        type="button" aria-pressed={active} onClick={onToggle}
+        className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-semibold shadow-sm ring-1 ring-black/10 ${active ? "bg-[#14171d] text-white" : "bg-white text-[#14171d]"}`}
+      >
+        <Move size={15} /> {t("movePhoto")}
+      </button>
+      <label className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+        <span className="shrink-0 font-semibold">{t("photoZoom")}</span>
+        <input
+          aria-label={t("photoZoom")} type="range" min={0.4} max={3} step={0.01}
+          value={adjust.zoom}
+          onChange={(e) => onChange({ ...adjust, zoom: Number(e.target.value) })}
+          className="min-w-0 flex-1 accent-[#14171d]"
         />
       </label>
     </div>

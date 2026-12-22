@@ -663,6 +663,24 @@ function DiaryEditor({
   const [shareGroupId, setShareGroupId] = useState<number | null>(null);
   const [sharing, setSharing] = useState(false);
   const pageRef = useRef<HTMLDivElement>(null);
+  // Pinch zoom / two-finger pan of the whole page. Content coordinates
+  // are fractions of the page rect, so they stay correct at any zoom.
+  const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const viewPointers = useRef(new Map<number, { x: number; y: number }>());
+  const viewGesture = useRef<{ dist: number; midX: number; midY: number; scale: number; x: number; y: number } | null>(null);
+  const clampView = (v: { scale: number; x: number; y: number }) => {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    const scale = Math.max(1, Math.min(4, v.scale));
+    if (!rect || scale === 1) return { scale, x: 0, y: 0 };
+    return {
+      scale,
+      x: Math.max(rect.width - rect.width * scale, Math.min(0, v.x)),
+      y: Math.max(rect.height - rect.height * scale, Math.min(0, v.y)),
+    };
+  };
   const dragRef = useRef<{
     uid: string;
     startX: number;
@@ -760,7 +778,7 @@ function DiaryEditor({
   useEffect(() => {
     const el = pageRef.current;
     if (!el) return;
-    const observer = new ResizeObserver(() => setPageWidth(el.getBoundingClientRect().width));
+    const observer = new ResizeObserver(() => setPageWidth(el.getBoundingClientRect().width / viewRef.current.scale));
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
@@ -971,7 +989,7 @@ function DiaryEditor({
 
   const addTextBox = (x: number, y: number) => {
     const uid = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const width = pageRef.current?.getBoundingClientRect().width ?? 800;
+    const width = (pageRef.current?.getBoundingClientRect().width ?? 800) / viewRef.current.scale;
     setItems((prev) => [
       ...prev.filter((i) => i.kind !== "text" || (i.text ?? "").trim()),
       {
@@ -1163,6 +1181,59 @@ function DiaryEditor({
       />
 
       <div
+        ref={viewportRef}
+        className={`relative w-full overflow-hidden rounded-[3px] ${orientation === "portrait" ? "aspect-[5/7]" : "aspect-[7/5]"}`}
+        style={{ touchAction: view.scale > 1 ? "none" : undefined }}
+        onPointerDownCapture={(e) => {
+          viewPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (viewPointers.current.size === 2) {
+            const [a, b] = [...viewPointers.current.values()];
+            viewGesture.current = {
+              dist: Math.hypot(a!.x - b!.x, a!.y - b!.y),
+              midX: (a!.x + b!.x) / 2, midY: (a!.y + b!.y) / 2,
+              scale: viewRef.current.scale, x: viewRef.current.x, y: viewRef.current.y,
+            };
+            pageTapRef.current = null;
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        onPointerMoveCapture={(e) => {
+          if (!viewPointers.current.has(e.pointerId)) return;
+          viewPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          const g = viewGesture.current;
+          if (viewPointers.current.size !== 2 || !g) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const [a, b] = [...viewPointers.current.values()];
+          const dist = Math.hypot(a!.x - b!.x, a!.y - b!.y);
+          const rect = viewportRef.current?.getBoundingClientRect();
+          if (!rect || g.dist === 0) return;
+          const scale = Math.max(1, Math.min(4, g.scale * (dist / g.dist)));
+          // Keep the page point under the pinch midpoint fixed, plus pan.
+          const midX = (a!.x + b!.x) / 2;
+          const midY = (a!.y + b!.y) / 2;
+          const px = (g.midX - rect.left - g.x) / g.scale;
+          const py = (g.midY - rect.top - g.y) / g.scale;
+          setView(clampView({ scale, x: midX - rect.left - px * scale, y: midY - rect.top - py * scale }));
+        }}
+        onPointerUpCapture={(e) => {
+          viewPointers.current.delete(e.pointerId);
+          if (viewPointers.current.size < 2) viewGesture.current = null;
+        }}
+        onPointerCancelCapture={(e) => {
+          viewPointers.current.delete(e.pointerId);
+          viewGesture.current = null;
+        }}
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).closest("[data-diary-control], button, textarea, input")) return;
+          const rect = viewportRef.current?.getBoundingClientRect();
+          if (!rect) return;
+          if (viewRef.current.scale > 1) setView({ scale: 1, x: 0, y: 0 });
+          else setView(clampView({ scale: 2, x: rect.width / 2 - (e.clientX - rect.left) * 2, y: rect.height / 2 - (e.clientY - rect.top) * 2 }));
+        }}
+      >
+      <div
         ref={pageRef}
         role="group"
         tabIndex={0}
@@ -1182,10 +1253,10 @@ function DiaryEditor({
             else if (selectedStrokeIndex !== null) removeStroke(selectedStrokeIndex);
           }
         }}
-        className={`diary-paper ${paperClassName(paper)} relative w-full select-none overflow-hidden rounded-[3px] outline-none transition-[aspect-ratio] duration-300 focus-visible:ring-2 focus-visible:ring-[#14171d] ${
-          orientation === "portrait" ? "aspect-[5/7]" : "aspect-[7/5]"
-        } ${mode === "text" ? "cursor-text" : ""}`}
-        style={paperStyleVars(paper) as CSSProperties}
+        className={`diary-paper ${paperClassName(paper)} absolute inset-0 h-full w-full select-none overflow-hidden rounded-[3px] outline-none focus-visible:ring-2 focus-visible:ring-[#14171d] ${
+          mode === "text" ? "cursor-text" : ""
+        }`}
+        style={{ ...(paperStyleVars(paper) as CSSProperties), transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transformOrigin: "0 0" }}
         onPointerDownCapture={(e) => {
           // Select tool: doodle strokes render above pasted items, so a
           // stroke under the tap wins over whatever sits beneath it.
@@ -1498,6 +1569,17 @@ function DiaryEditor({
             })()}
           </>
         )}
+      </div>
+      {view.scale > 1 && (
+        <button
+          type="button"
+          aria-label={t("resetZoom")}
+          onClick={() => setView({ scale: 1, x: 0, y: 0 })}
+          className="absolute bottom-3 right-3 z-50 rounded-full bg-[#14171d]/85 px-3 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur"
+        >
+          {Math.round(view.scale * 100)}% · 1:1
+        </button>
+      )}
       </div>
 
       {mode === "doodle" && (
@@ -1906,15 +1988,25 @@ function DiaryTextBox({
       onPointerUp={onDragEnd}
     >
       {selected && mode !== "doodle" && (
-        <div
-          className={`absolute left-0 z-10 flex gap-1 ${item.y < 0.18 ? "top-full mt-2" : "-top-10"}`}
-        >
+        <>
+          {/* Delete stays top-right; the drag handle sits bottom-right
+              so it is easy to see and grab, clear of the delete button. */}
+          <button
+            type="button"
+            aria-label={t("deleteTextBox")}
+            title={t("deleteTextBox")}
+            className={`absolute right-0 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-slate-900/10 bg-white/90 text-[#5f6875] shadow-sm backdrop-blur transition hover:text-[#e11d48] ${item.y < 0.14 ? "top-full mt-2" : "-top-10"}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={onRemove}
+          >
+            <X size={15} />
+          </button>
           {mode === "text" && (
             <button
               type="button"
               aria-label={t("moveTextBox")}
               title={t("moveTextBox")}
-              className="flex h-8 w-8 cursor-grab touch-none items-center justify-center rounded-full border border-slate-900/10 bg-white/90 text-[#5f6875] shadow-sm backdrop-blur active:cursor-grabbing"
+              className={`absolute right-0 z-10 flex h-8 w-8 cursor-grab touch-none items-center justify-center rounded-full border border-slate-900/10 bg-white/90 text-[#5f6875] shadow-sm backdrop-blur active:cursor-grabbing ${item.y > 0.88 ? "bottom-full mb-2" : "top-full mt-2"}`}
               onPointerDown={onDragStart}
               onPointerMove={onDragMove}
               onPointerUp={onDragEnd}
@@ -1922,17 +2014,7 @@ function DiaryTextBox({
               <GripVertical size={15} />
             </button>
           )}
-          <button
-            type="button"
-            aria-label={t("deleteTextBox")}
-            title={t("deleteTextBox")}
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-900/10 bg-white/90 text-[#5f6875] shadow-sm backdrop-blur transition hover:text-[#e11d48]"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={onRemove}
-          >
-            <X size={15} />
-          </button>
-        </div>
+        </>
       )}
       <textarea
         ref={areaRef}

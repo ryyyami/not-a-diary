@@ -33,6 +33,7 @@ import {
   STAMP,
   TAPE_KINDS,
   applyPolaroidFilter,
+  DEFAULT_PHOTO_ADJUST,
   drawTape,
   isBasicSticker,
   prepareImage,
@@ -41,6 +42,7 @@ import {
   urlToBase64,
   type Idea,
   type Polaroid,
+  type PhotoAdjust,
   type PolaroidFilter,
   type PolaroidSize,
   type PreparedImage,
@@ -50,11 +52,13 @@ import {
   type TapeKind,
 } from "./lib";
 import {
+  AdjustablePhoto,
   FolderColorPicker,
   FolderVisual,
   Modal,
   PASTELS,
   PenToolbar,
+  PhotoAdjustControls,
   PolaroidFramePhoto,
   StampFrame,
   TabBackgroundPicker
@@ -214,12 +218,14 @@ export function PolaroidTab({
     caption: string;
     date: string;
     doodle: Stroke[];
+    adjust: PhotoAdjust;
   }) => {
     const current = queue[0];
     if (!current || savingPrint) return;
     setSavingPrint(true);
     try {
-      const image = await applyPolaroidFilter(current, args.filter);
+      const [aw, ah] = POLAROID_SIZES[args.size].imageAspect.split("/").map(Number);
+      const image = await applyPolaroidFilter(current, args.filter, args.adjust, (aw ?? 1) / (ah ?? 1));
       const { id } = await api.addPolaroid({ image, caption: "", size: args.size });
       await api.updatePolaroid({
         id,
@@ -486,6 +492,7 @@ function PolaroidCreationEditor({
     caption: string;
     date: string;
     doodle: Stroke[];
+    adjust: PhotoAdjust;
   }) => void;
 }) {
   const { t } = useLanguage();
@@ -498,6 +505,8 @@ function PolaroidCreationEditor({
   const [penWidth, setPenWidth] = useState(0.007);
   const [erasing, setErasing] = useState(false);
   const [brush, setBrush] = useState<BrushKind>("pen");
+  const [adjust, setAdjust] = useState<PhotoAdjust>(DEFAULT_PHOTO_ADJUST);
+  const [adjusting, setAdjusting] = useState(false);
 
   return (
     <Modal title={t("editPrint")} onClose={onCancel}>
@@ -511,21 +520,20 @@ function PolaroidCreationEditor({
         style={{ maxWidth: size === "wide" ? 520 : size === "square" ? 380 : 320 }}
       >
         <div className="polaroid-frame relative" style={frameStyle(size, 0)}>
-          <img
+          <AdjustablePhoto
             src={image.previewUrl}
             alt={t("polaroidPhoto")}
-            className="polaroid-photo block w-full object-cover"
-            style={{
-              aspectRatio: POLAROID_SIZES[size].imageAspect,
-              filter: POLAROID_FILTER_CSS[filter],
-            }}
-            draggable={false}
+            aspectRatio={POLAROID_SIZES[size].imageAspect}
+            filterCss={POLAROID_FILTER_CSS[filter]}
+            adjust={adjust}
+            onChange={setAdjust}
+            active={adjusting}
           />
           <PolaroidFramePhoto size={size} />
           <DoodleCanvas
             strokes={doodle}
             onChange={setDoodle}
-            editable
+            editable={!adjusting}
             color={color}
             penWidth={penWidth}
             erasing={erasing}
@@ -567,6 +575,8 @@ function PolaroidCreationEditor({
           </button>
         ))}
       </div>
+
+      <PhotoAdjustControls adjust={adjust} onChange={setAdjust} active={adjusting} onToggle={() => setAdjusting((v) => !v)} />
 
       <div
         role="group"
@@ -612,26 +622,24 @@ function PolaroidCreationEditor({
         />
       </div>
 
-      <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
-        <label className="block min-w-0">
-          <span className="text-sm font-semibold">{t("caption")}</span>
+      <div className="mt-3 grid grid-cols-2 items-start gap-2">
+        <label className="flex min-w-0 flex-col gap-1">
           <input
             aria-label={t("caption")}
             value={caption}
             {...FIELDS.updatePolaroid.caption}
             onChange={(e) => setCaption(e.target.value)}
             placeholder={t("captionPlaceholder")}
-            className="mt-1 w-full rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
+            className="h-11 w-full min-w-0 rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
           />
         </label>
-        <label className="block">
-          <span className="text-sm font-semibold">{t("dateLabel")}</span>
+        <label className="flex min-w-0 flex-col gap-1">
           <input
             aria-label={t("dateLabel")}
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
-            className="mt-1 w-[150px] rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
+            className="h-11 w-full min-w-0 rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
           />
         </label>
       </div>
@@ -647,7 +655,7 @@ function PolaroidCreationEditor({
         </button>
         <button
           type="button"
-          onClick={() => onSave({ size, filter, caption, date, doodle })}
+          onClick={() => onSave({ size, filter, caption, date, doodle, adjust })}
           disabled={saving}
           className="flex-1 rounded-full bg-[#14171d] px-5 py-2.5 text-sm font-semibold text-white shadow-sm disabled:opacity-50"
         >
@@ -763,26 +771,24 @@ function PolaroidEditor({
           setStrokes={setDoodle}
         />
       </div>
-      <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
-        <label className="block min-w-0">
-          <span className="text-sm font-semibold">{t("caption")}</span>
+      <div className="mt-3 grid grid-cols-2 items-start gap-2">
+        <label className="flex min-w-0 flex-col gap-1">
           <input
             aria-label={t("caption")}
             value={caption}
             {...FIELDS.updatePolaroid.caption}
             onChange={(e) => setCaption(e.target.value)}
             placeholder={t("captionPlaceholder")}
-            className="mt-1 w-full rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
+            className="h-11 w-full min-w-0 rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
           />
         </label>
-        <label className="block">
-          <span className="text-sm font-semibold">{t("dateLabel")}</span>
+        <label className="flex min-w-0 flex-col gap-1">
           <input
             aria-label={t("dateLabel")}
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
-            className="mt-1 w-[150px] rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
+            className="h-11 w-full min-w-0 rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
           />
         </label>
       </div>

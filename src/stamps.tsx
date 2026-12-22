@@ -18,9 +18,11 @@ import {
   POLAROID_FILTER_CSS,
   STAMP,
   applyPolaroidFilter,
+  DEFAULT_PHOTO_ADJUST,
   prepareImage,
   renderStampExport,
   shareCanvasImage,
+  type PhotoAdjust,
   type PolaroidFilter,
   type PreparedImage,
   type Stamp,
@@ -28,7 +30,7 @@ import {
   type BrushKind,
   type Stroke,
 } from "./lib";
-import { Modal, PenToolbar, StampFrame } from "./ui";
+import { Modal, PenToolbar, PhotoAdjustControls, StampFrame } from "./ui";
 import { errorMessage, useLanguage, type TranslationKey } from "./i18n";
 
 type ShowNotice = (msg: string) => void;
@@ -138,12 +140,13 @@ export function StampTab({
   const saveCreation = async (args: {
     filter: PolaroidFilter;
     doodle: Stroke[];
+    adjust: PhotoAdjust;
   }) => {
     const current = queue[0];
     if (!current || savingStamp) return;
     setSavingStamp(true);
     try {
-      const image = await applyPolaroidFilter(current, args.filter);
+      const image = await applyPolaroidFilter(current, args.filter, args.adjust, 87 / 109);
       const { id } = await api.addStamp({ image });
       if (args.doodle.length > 0) {
         await api.updateStamp({ id, doodle: args.doodle, rotation: 0 });
@@ -363,7 +366,7 @@ function StampCreationEditor({
   total: number;
   saving: boolean;
   onCancel: () => void;
-  onSave: (args: { filter: PolaroidFilter; doodle: Stroke[] }) => void;
+  onSave: (args: { filter: PolaroidFilter; doodle: Stroke[]; adjust: PhotoAdjust }) => void;
 }) {
   const { t } = useLanguage();
   const [filter, setFilter] = useState<PolaroidFilter>("none");
@@ -372,6 +375,8 @@ function StampCreationEditor({
   const [penWidth, setPenWidth] = useState(0.007);
   const [erasing, setErasing] = useState(false);
   const [brush, setBrush] = useState<BrushKind>("pen");
+  const [adjust, setAdjust] = useState<PhotoAdjust>(DEFAULT_PHOTO_ADJUST);
+  const [adjusting, setAdjusting] = useState(false);
 
   return (
     <Modal title={t("editPrint")} onClose={onCancel}>
@@ -381,11 +386,11 @@ function StampCreationEditor({
         </p>
       )}
       <div className="mx-auto" style={{ maxWidth: 300 }}>
-        <StampFrame imageUrl={image.previewUrl} alt={t("stampPhoto")} filterCss={POLAROID_FILTER_CSS[filter]}>
+        <StampFrame imageUrl={image.previewUrl} alt={t("stampPhoto")} filterCss={POLAROID_FILTER_CSS[filter]} adjust={adjust} onAdjust={setAdjust} adjustActive={adjusting}>
           <DoodleCanvas
             strokes={doodle}
             onChange={setDoodle}
-            editable
+            editable={!adjusting}
             color={color}
             penWidth={penWidth}
             erasing={erasing}
@@ -394,6 +399,8 @@ function StampCreationEditor({
           />
         </StampFrame>
       </div>
+
+      <PhotoAdjustControls adjust={adjust} onChange={setAdjust} active={adjusting} onToggle={() => setAdjusting((v) => !v)} />
 
       <div
         role="group"
@@ -450,7 +457,7 @@ function StampCreationEditor({
         </button>
         <button
           type="button"
-          onClick={() => onSave({ filter, doodle })}
+          onClick={() => onSave({ filter, doodle, adjust })}
           disabled={saving}
           className="flex-1 rounded-full bg-[#14171d] px-5 py-2.5 text-sm font-semibold text-white shadow-sm disabled:opacity-50"
         >

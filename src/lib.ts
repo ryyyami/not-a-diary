@@ -317,21 +317,48 @@ export const POLAROID_FILTER_CSS: Record<PolaroidFilter, string> = {
  * Bake a print filter into the photo pixels. Done by hand instead of
  * ctx.filter so it also works in browsers without canvas filter support.
  */
+/** Photo framing chosen in the creation editor: zoom 1 = cover the frame,
+ *  x/y are offsets as fractions of the frame width/height. */
+export interface PhotoAdjust { zoom: number; x: number; y: number }
+export const DEFAULT_PHOTO_ADJUST: PhotoAdjust = { zoom: 1, x: 0, y: 0 };
+
 export async function applyPolaroidFilter(
   image: PreparedImage,
   filter: PolaroidFilter,
+  adjust?: PhotoAdjust,
+  aspect?: number,
 ): Promise<{ dataBase64: string; mimeType: string }> {
-  if (filter === "none") {
+  const framed = Boolean(adjust && aspect);
+  if (filter === "none" && !framed) {
     return { dataBase64: image.dataBase64, mimeType: image.mimeType };
   }
   const img = await loadImage(image.previewUrl);
   const canvas = document.createElement("canvas");
-  canvas.width = image.width;
-  canvas.height = image.height;
+  if (framed && adjust && aspect) {
+    canvas.width = 1000;
+    canvas.height = Math.max(1, Math.round(1000 / aspect));
+  } else {
+    canvas.width = image.width;
+    canvas.height = image.height;
+  }
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("캔버스를 만들지 못했어요.");
-  ctx.drawImage(img, 0, 0, image.width, image.height);
-  const pixels = ctx.getImageData(0, 0, image.width, image.height);
+  // Any margin left by zooming out / moving the photo is filled white.
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (framed && adjust) {
+    const cover = Math.max(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight) * adjust.zoom;
+    const dw = img.naturalWidth * cover;
+    const dh = img.naturalHeight * cover;
+    ctx.drawImage(img, (canvas.width - dw) / 2 + adjust.x * canvas.width, (canvas.height - dh) / 2 + adjust.y * canvas.height, dw, dh);
+  } else {
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  }
+  if (filter === "none") {
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+    return { dataBase64: dataUrl.split(",")[1] ?? "", mimeType: "image/jpeg" };
+  }
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const data = pixels.data;
   const clamp = (value: number) => Math.max(0, Math.min(255, value));
   for (let i = 0; i < data.length; i += 4) {
