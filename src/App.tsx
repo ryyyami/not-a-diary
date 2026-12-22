@@ -1,0 +1,2481 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+} from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  BookHeart,
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  GripVertical,
+  ImagePlus,
+  Layers,
+  Lightbulb,
+  MousePointer2,
+  Palette,
+  PenLine,
+  RectangleHorizontal,
+  RectangleVertical,
+  Save,
+  Share2,
+  Stamp as StampIcon,
+  Sticker as StickerIcon,
+  Trash2,
+  Type,
+  Users,
+  X,
+} from "lucide-react";
+import { api } from "./api";
+import {
+  IdeaTab,
+  PhotoImportEditor,
+  PolaroidTab,
+  StickerDrawer,
+} from "./boards";
+import { GroupTab } from "./groups";
+import { StampTab } from "./stamps";
+import { DoodleCanvas } from "./canvas";
+import {
+  DEFAULT_PAPER,
+  POLAROID_SIZES,
+  STAMP,
+  canvasToJpegBase64,
+  isBasicSticker,
+  paperClassName,
+  paperStyleVars,
+  prepareImage,
+  prettyDate,
+  renderDiaryExport,
+  shareCanvasImage,
+  textFont,
+  transformDiaryContent,
+  todayKey,
+  type DiaryEntry,
+  type DiaryPaper,
+  type PaperPattern,
+  type PaperType,
+  type PlacedItem,
+  type PreparedImage,
+  type State,
+  type BrushKind,
+  type Stroke,
+  type TextAlign,
+} from "./lib";
+import { BasicSticker, PenToolbar, PolaroidFramePhoto, StampFrame } from "./ui";
+import { errorMessage, useLanguage, type TranslationKey } from "./i18n";
+
+type Tab = "diary" | "polaroid" | "stamp" | "idea" | "group";
+type Background = State["background"];
+type Orientation = State["orientation"];
+
+const TABS: { key: Tab; labelKey: TranslationKey; icon: typeof BookHeart }[] = [
+  { key: "diary", labelKey: "tabDiary", icon: BookHeart },
+  { key: "polaroid", labelKey: "tabPolaroids", icon: Camera },
+  { key: "stamp", labelKey: "tabStamps", icon: StampIcon },
+  { key: "idea", labelKey: "tabIdeas", icon: Lightbulb },
+  { key: "group", labelKey: "tabGroups", icon: Users },
+];
+
+export function App() {
+  const { lang, t } = useLanguage();
+  const queryClient = useQueryClient();
+  const [tab, setTab] = useState<Tab>("diary");
+  const [date, setDate] = useState(todayKey());
+  const [notice, setNotice] = useState("");
+  const noticeTimer = useRef<number | undefined>(undefined);
+
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(""), 4200);
+  };
+
+  const stateQuery = useQuery({
+    queryKey: ["state"],
+    queryFn: () => api.getState({}),
+  });
+  const state = stateQuery.data;
+  const groupsQuery = useQuery({
+    queryKey: ["groups"],
+    queryFn: () =>
+      api.getGroups({
+        personalCode: window.localStorage.getItem("scrapbook-personal-code") ?? undefined,
+      }),
+  });
+  const myGroups = (groupsQuery.data?.groups ?? []).map((g) => ({ id: g.id, name: g.name }));
+
+  // Group activity badge: invites, new members, and new shared posts
+  // since the group tab was last opened (kept in localStorage).
+  const [groupSeenAt, setGroupSeenAt] = useState<number | null>(null);
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("group-activity-seen-at");
+      if (raw) {
+        setGroupSeenAt(Number(raw) || Date.now());
+      } else {
+        const now = Date.now();
+        window.localStorage.setItem("group-activity-seen-at", String(now));
+        setGroupSeenAt(now);
+      }
+    } catch {
+      setGroupSeenAt(Date.now());
+    }
+  }, []);
+  const groupBadgeCount =
+    groupSeenAt === null || tab === "group"
+      ? 0
+      : (groupsQuery.data?.groups ?? []).reduce((count, group) => {
+          let next = count;
+          if (Date.parse(group.createdAt) > groupSeenAt) next += 1;
+          for (const member of group.members) {
+            if (Date.parse(member.joinedAt) > groupSeenAt) next += 1;
+          }
+          for (const post of group.posts) {
+            if (!post.mine && Date.parse(post.createdAt) > groupSeenAt) next += 1;
+          }
+          return next;
+        }, 0) +
+        (groupsQuery.data?.pendingInvites ?? []).filter(
+          (invite) => Date.parse(invite.invitedAt) > groupSeenAt,
+        ).length;
+  const openTab = (next: Tab) => {
+    if (next === "group") {
+      const now = Date.now();
+      setGroupSeenAt(now);
+      try {
+        window.localStorage.setItem("group-activity-seen-at", String(now));
+      } catch {
+        // Badge clearing is best-effort.
+      }
+    }
+    setTab(next);
+  };
+  const background: Background = state?.background ?? { color: "#e9edf3", imageUrl: null };
+  const tabBackgrounds = state?.tabBackgrounds ?? {
+    sticker: "#e9edf3",
+    idea: "#e9edf3",
+    group: "#e9edf3",
+  };
+  const saveTabBackground = async (tabKey: "idea" | "group", color: string) => {
+    queryClient.setQueryData<State>(["state"], (old) =>
+      old ? { ...old, tabBackgrounds: { ...old.tabBackgrounds, [tabKey]: color } } : old,
+    );
+    try {
+      const result = await api.updateTabBackground({ tab: tabKey, color });
+      queryClient.setQueryData<State>(["state"], (old) =>
+        old ? { ...old, tabBackgrounds: result.tabBackgrounds } : old,
+      );
+    } catch (e) {
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      showNotice(errorMessage(e, lang, t, "backgroundColorFailed"));
+    }
+  };
+  const [backgroundSaving, setBackgroundSaving] = useState(false);
+  const backgroundRequest = useRef(0);
+
+  const setBackgroundCache = (next: Background) => {
+    queryClient.setQueryData<State>(["state"], (old) =>
+      old ? { ...old, background: next } : old,
+    );
+  };
+
+  const previewBackgroundColor = (color: string) => {
+    setBackgroundCache({ color, imageUrl: null });
+  };
+
+  const saveBackgroundColor = async (color: string) => {
+    const request = ++backgroundRequest.current;
+    previewBackgroundColor(color);
+    try {
+      const result = await api.updateBackground({ color, image: null });
+      if (backgroundRequest.current === request) setBackgroundCache(result.background);
+    } catch (e) {
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      showNotice(errorMessage(e, lang, t, "backgroundColorFailed"));
+    }
+  };
+
+  const uploadBackground = async (file: File) => {
+    const request = ++backgroundRequest.current;
+    const color = background.color;
+    setBackgroundSaving(true);
+    try {
+      const prepared = await prepareImage(file, 1920, "jpeg");
+      setBackgroundCache({ color, imageUrl: prepared.previewUrl });
+      const result = await api.updateBackground({
+        color,
+        image: { dataBase64: prepared.dataBase64, mimeType: prepared.mimeType },
+      });
+      if (backgroundRequest.current === request) {
+        setBackgroundCache(result.background);
+        showNotice(t("backgroundSaved"));
+      }
+    } catch (e) {
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      showNotice(errorMessage(e, lang, t, "backgroundUploadFailed"));
+    } finally {
+      setBackgroundSaving(false);
+    }
+  };
+
+  const orientation: Orientation = state?.orientation ?? "landscape";
+  const changeOrientation = async (next: Orientation) => {
+    queryClient.setQueryData<State>(["state"], (old) =>
+      old ? { ...old, orientation: next } : old,
+    );
+    try {
+      await api.updateOrientation({ orientation: next });
+    } catch (e) {
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      showNotice(errorMessage(e, lang, t, "orientationFailed"));
+    }
+  };
+
+  const clearBackgroundImage = async () => {
+    const request = ++backgroundRequest.current;
+    const color = background.color;
+    setBackgroundSaving(true);
+    setBackgroundCache({ color, imageUrl: null });
+    try {
+      const result = await api.updateBackground({ color, image: null });
+      if (backgroundRequest.current === request) setBackgroundCache(result.background);
+    } catch (e) {
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      showNotice(errorMessage(e, lang, t, "backgroundClearFailed"));
+    } finally {
+      setBackgroundSaving(false);
+    }
+  };
+
+  const addToDiary = async (kind: "polaroid" | "sticker" | "stamp", refId: number, aspect: number) => {
+    try {
+      const { entry } = await api.getDiary({ date });
+      const remapped = entry
+        ? transformDiaryContent(
+            entry.doodle as Stroke[],
+            entry.items as PlacedItem[],
+            entry.orientation,
+            orientation,
+          )
+        : { doodle: [] as Stroke[], items: [] as PlacedItem[] };
+      const items: PlacedItem[] = [...remapped.items];
+      items.push({
+        uid: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        kind,
+        refId,
+        x: 0.5,
+        y: 0.55,
+        scale: kind === "polaroid" ? 0.24 : kind === "stamp" ? 0.15 : 0.18,
+        rotation: 0,
+        aspect,
+      });
+      await api.saveDiary({
+        date,
+        title: entry?.title ?? "",
+        titleVisible: entry?.titleVisible ?? true,
+        body: entry?.body ?? "",
+        mood: entry?.mood ?? "",
+        doodle: remapped.doodle,
+        items,
+        orientation,
+      });
+      await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: ["state"],
+          queryFn: () => api.getState({}),
+          staleTime: 0,
+        }),
+        queryClient.fetchQuery({
+          queryKey: ["diary", date],
+          queryFn: () => api.getDiary({ date }),
+          staleTime: 0,
+        }),
+      ]);
+      setTab("diary");
+      showNotice(t("attachedToPage", { date: prettyDate(date, lang) }));
+    } catch (e) {
+      showNotice(errorMessage(e, lang, t, "attachFailed"));
+    }
+  };
+
+  return (
+    <div className="relative isolate min-h-screen">
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 -z-10"
+        style={
+          tab === "diary"
+            ? {
+                backgroundColor: background.color,
+                backgroundImage: background.imageUrl
+                  ? `url(${background.imageUrl})`
+                  : undefined,
+                backgroundPosition: "center",
+                backgroundSize: "cover",
+              }
+                        : tab === "polaroid" || tab === "stamp"
+              ? { backgroundColor: "#ffffff" }
+              : { backgroundColor: tabBackgrounds[tab] }
+        }
+      >
+        {tab === "diary" && background.imageUrl && (
+          <div className="absolute inset-0 bg-white/15" />
+        )}
+      </div>
+      <div aria-hidden="true" className="pointer-events-none fixed inset-x-0 top-0 z-20 h-[env(safe-area-inset-top)]" />
+      <main className="relative z-10 mx-auto w-full max-w-[1240px] px-4 pb-44 pt-4 sm:px-6 sm:pt-6">
+        {stateQuery.isPending && (
+          <div className="paper-grid mx-auto max-w-md rounded-md border border-black/5 p-10 text-center shadow-sm">
+            <p className="text-sm font-semibold tracking-wide">{t("openingPage")}</p>
+          </div>
+        )}
+        {stateQuery.error && (
+          <div className="mx-auto max-w-md rounded-md border border-black/5 bg-white/90 p-8 text-center shadow-sm backdrop-blur">
+            <p className="text-base font-bold">{t("loadFailed")}</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">{errorMessage(stateQuery.error, lang, t, "loadFailed")}</p>
+            <button
+              type="button"
+              onClick={() => void stateQuery.refetch()}
+              className="mt-4 rounded-full bg-[#14171d] px-5 py-2 text-sm text-white"
+            >
+              {t("retry")}
+            </button>
+          </div>
+        )}
+        {state && (
+          <>
+            {tab === "diary" && (
+              <DiaryTab
+                state={state}
+                date={date}
+                setDate={setDate}
+                showNotice={showNotice}
+                groups={myGroups}
+                orientation={orientation}
+                onOrientationChange={changeOrientation}
+                background={background}
+                backgroundSaving={backgroundSaving}
+                onPreviewBackgroundColor={previewBackgroundColor}
+                onSaveBackgroundColor={saveBackgroundColor}
+                onUploadBackground={uploadBackground}
+                onClearBackgroundImage={clearBackgroundImage}
+              />
+            )}
+            {tab === "polaroid" && (
+              <PolaroidTab state={state} showNotice={showNotice} addToDiary={addToDiary} />
+            )}
+            {tab === "stamp" && (
+              <StampTab state={state} showNotice={showNotice} addToDiary={addToDiary} />
+            )}
+            {tab === "idea" && (
+              <IdeaTab
+                state={state}
+                showNotice={showNotice}
+                backgroundColor={tabBackgrounds.idea}
+                onBackgroundColor={(color) => void saveTabBackground("idea", color)}
+              />
+            )}
+            {tab === "group" && (
+              <GroupTab
+                showNotice={showNotice}
+                backgroundColor={tabBackgrounds.group}
+                onBackgroundColor={(color) => void saveTabBackground("group", color)}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {notice && (
+        <div
+          role="status"
+          className="fixed inset-x-4 bottom-24 z-50 mx-auto max-w-md rounded-full bg-[#14171d] px-5 py-3 text-center text-sm font-semibold text-white shadow-xl"
+        >
+          {notice}
+        </div>
+      )}
+
+      <nav
+        aria-label={t("navLabel")}
+        className="fixed inset-x-0 bottom-0 z-40 bg-transparent pb-safe"
+      >
+        <div className="mx-auto flex max-w-2xl items-center justify-center gap-1 px-2 py-2">
+          {TABS.filter((item) => item.key !== "idea" || state?.isOwner).map(
+            ({ key, labelKey, icon: Icon }) => (
+              <button
+                key={key}
+                type="button"
+                aria-label={
+                  key === "group" && groupBadgeCount > 0
+                    ? `${t(labelKey)} — ${t("newGroupActivity")}`
+                    : t(labelKey)
+                }
+                title={t(labelKey)}
+                aria-pressed={tab === key}
+                onClick={() => openTab(key)}
+                className={`relative flex h-11 w-11 items-center justify-center rounded-full transition ${
+                  tab === key
+                    ? "bg-[#14171d] text-white shadow-sm"
+                    : "text-[#14171d]/55 hover:text-[#14171d]"
+                }`}
+              >
+                <Icon size={21} />
+                {key === "group" && groupBadgeCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#e11d48] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white"
+                  >
+                    {groupBadgeCount > 9 ? "9+" : groupBadgeCount}
+                  </span>
+                )}
+              </button>
+            ),
+          )}
+        </div>
+      </nav>
+    </div>
+  );
+}
+
+/* --------------------------------- 일기 --------------------------------- */
+
+type DiaryMode = "select" | "text" | "move" | "doodle";
+
+interface BackgroundControls {
+  background: Background;
+  backgroundSaving: boolean;
+  onPreviewBackgroundColor: (color: string) => void;
+  onSaveBackgroundColor: (color: string) => Promise<void>;
+  onUploadBackground: (file: File) => Promise<void>;
+  onClearBackgroundImage: () => Promise<void>;
+}
+
+/** Punched holes + silver binder rings along the diary page's left margin. */
+function BinderRings() {
+  const ys = [9, 21, 79, 91];
+  return (
+    <>
+      <div aria-hidden="true" className="binder-rail" />
+      {ys.map((y) => (
+        <span key={y} aria-hidden="true">
+          <span className="binder-hole" style={{ top: `${y}%` }} />
+          <span className="binder-ring" style={{ top: `${y}%` }} />
+        </span>
+      ))}
+    </>
+  );
+}
+
+function DiaryTab({
+  state,
+  date,
+  setDate,
+  showNotice,
+  groups,
+  orientation,
+  onOrientationChange,
+  ...backgroundControls
+}: {
+  state: State;
+  date: string;
+  setDate: (d: string) => void;
+  showNotice: (msg: string) => void;
+  groups: { id: number; name: string }[];
+  orientation: Orientation;
+  onOrientationChange: (orientation: Orientation) => Promise<void>;
+} & BackgroundControls) {
+  const { lang, t } = useLanguage();
+  const diaryQuery = useQuery({
+    queryKey: ["diary", date],
+    queryFn: () => api.getDiary({ date }),
+  });
+
+  return (
+    <section
+      className={`mx-auto w-full transition-[max-width] duration-300 ${
+        orientation === "portrait"
+          ? "max-w-[min(680px,calc((100dvh_-_330px)*0.714))] sm:max-w-[680px]"
+          : "max-w-[min(1120px,calc((100dvh_-_330px)*1.4))] sm:max-w-[1120px]"
+      }`}
+    >
+      {diaryQuery.isPending ? (
+        <div
+          className={`diary-paper ${paperClassName(DEFAULT_PAPER)} relative w-full overflow-hidden rounded-[3px] p-8 ${
+            orientation === "portrait" ? "aspect-[5/7]" : "aspect-[7/5]"
+          }`}
+        >
+          <p className="relative z-[2] text-sm font-semibold text-[var(--dim)]">{t("openingPage")}</p>
+        </div>
+      ) : diaryQuery.error ? (
+        <p role="alert" className="rounded-full bg-white/80 px-4 py-3 text-center text-sm text-[#e11d48] backdrop-blur">
+          {t("diaryLoadFailed")} {errorMessage(diaryQuery.error, lang, t, "diaryLoadFailed")}
+        </p>
+      ) : (
+        <DiaryEditor
+          key={date}
+          state={state}
+          date={date}
+          setDate={setDate}
+          entry={diaryQuery.data.entry}
+          paper={diaryQuery.data.paper}
+          showNotice={showNotice}
+          groups={groups}
+          orientation={orientation}
+          onOrientationChange={onOrientationChange}
+          {...backgroundControls}
+        />
+      )}
+
+      {state.diaryDates.length > 0 && (
+        <div className="mt-7">
+          <p className="mb-2 inline-block rounded-full bg-white/55 px-2.5 py-0.5 text-xs font-medium tracking-wide text-[#5f6875] backdrop-blur">
+            {t("pastPages")}
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {[...state.diaryDates].reverse().slice(0, 21).map((d) => (
+              <button
+                key={d}
+                type="button"
+                aria-pressed={d === date}
+                onClick={() => setDate(d)}
+                className={`rounded-full border px-3 py-1 text-sm backdrop-blur ${
+                  d === date
+                    ? "border-[#14171d] bg-[#14171d] text-white"
+                    : "border-black/5 bg-white/65 text-[#5f6875]"
+                }`}
+              >
+                {d.slice(5).replace("-", "/")}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Page content from a saved entry, remapped into the current orientation. */
+function diaryEntryContent(entry: DiaryEntry | null, orientation: Orientation) {
+  const placed = (entry?.items as PlacedItem[]) ?? [];
+  const legacy = [entry?.title?.trim(), entry?.body?.trim()].filter(Boolean).join("\n");
+  const withLegacy: PlacedItem[] = legacy
+    ? [
+        {
+          uid: "legacy-text",
+          kind: "text",
+          refId: 0,
+          x: 0.5,
+          y: 0.32,
+          scale: 0.72,
+          rotation: 0,
+          aspect: 0.3,
+          text: legacy,
+          fontSize: 0.028,
+          font: "gaegu",
+          align: "left",
+        },
+        ...placed,
+      ]
+    : placed;
+  return transformDiaryContent(
+    (entry?.doodle as Stroke[]) ?? [],
+    withLegacy,
+    entry?.orientation ?? orientation,
+    orientation,
+  );
+}
+
+function DiaryEditor({
+  state,
+  date,
+  setDate,
+  entry,
+  paper: initialPaper,
+  showNotice,
+  groups,
+  orientation,
+  onOrientationChange,
+  ...backgroundControls
+}: {
+  state: State;
+  date: string;
+  setDate: (d: string) => void;
+  entry: DiaryEntry | null;
+  paper: DiaryPaper;
+  showNotice: (msg: string) => void;
+  groups: { id: number; name: string }[];
+  orientation: Orientation;
+  onOrientationChange: (orientation: Orientation) => Promise<void>;
+} & BackgroundControls) {
+  const { lang, t } = useLanguage();
+  const queryClient = useQueryClient();
+  const [paper, setPaper] = useState<DiaryPaper>(initialPaper);
+  const paperRequest = useRef(0);
+  // Content coordinates are stored in the orientation they were authored
+  // in; remap them into the current page orientation with one uniform
+  // scale so proportions survive direction changes.
+  const [initialContent] = useState(() => diaryEntryContent(entry, orientation));
+  const [doodle, setDoodle] = useState<Stroke[]>(initialContent.doodle);
+  const [items, setItems] = useState<PlacedItem[]>(initialContent.items);
+  const [mode, setMode] = useState<DiaryMode>("select");
+  const [editingUid, setEditingUid] = useState<string | null>(null);
+  const pageTapRef = useRef<{ x: number; y: number; at: number } | null>(null);
+  const [pageWidth, setPageWidth] = useState(0);
+  const [selectedUid, setSelectedUid] = useState<string | null>(null);
+  // Doodle stroke picked with the select tool (index into `doodle`).
+  const [selectedStrokeIndex, setSelectedStrokeIndex] = useState<number | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [color, setColor] = useState("#14171d");
+  const [penWidth, setPenWidth] = useState(0.006);
+  const [erasing, setErasing] = useState(false);
+  const [brush, setBrush] = useState<BrushKind>("pen");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [shareGroupId, setShareGroupId] = useState<number | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{
+    uid: string;
+    startX: number;
+    startY: number;
+    itemX: number;
+    itemY: number;
+  } | null>(null);
+  const strokeDragRef = useRef<{
+    index: number;
+    startX: number;
+    startY: number;
+    points: [number, number][];
+  } | null>(null);
+  const photoImportRef = useRef<HTMLInputElement>(null);
+  const [importImage, setImportImage] = useState<PreparedImage | null>(null);
+  const [importSaving, setImportSaving] = useState(false);
+  // Bottom sticker drawer, opened from the floating menu's sticker icon.
+  const [stickerDrawerOpen, setStickerDrawerOpen] = useState(false);
+  const revisionRef = useRef(0);
+  const writeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const orientationRef = useRef(orientation);
+  const initialMismatchRef = useRef(
+    entry !== null && entry.orientation !== orientation,
+  );
+
+  const markDirty = () => {
+    revisionRef.current += 1;
+    setDirty(true);
+  };
+  const enqueueWrite = <T,>(write: () => Promise<T>): Promise<T> => {
+    const run = writeQueueRef.current.then(write, write);
+    writeQueueRef.current = run.catch(() => undefined);
+    return run;
+  };
+  const diaryPayload = (
+    nextDoodle: Stroke[],
+    nextItems: PlacedItem[],
+    nextOrientation: Orientation,
+  ) => ({
+    date,
+    title: "",
+    titleVisible: false,
+    body: "",
+    mood: entry?.mood ?? "",
+    doodle: nextDoodle,
+    items: nextItems.filter((i) => i.kind !== "text" || (i.text ?? "").trim()),
+    orientation: nextOrientation,
+  });
+  // Orientation remaps persist themselves (including any unsaved edits),
+  // so a reload never re-interprets coordinates in the wrong direction.
+  const autoPersist = async (
+    nextDoodle: Stroke[],
+    nextItems: PlacedItem[],
+    nextOrientation: Orientation,
+  ) => {
+    const payload = diaryPayload(nextDoodle, nextItems, nextOrientation);
+    if (!entry && payload.doodle.length === 0 && payload.items.length === 0) {
+      return;
+    }
+    const revision = revisionRef.current;
+    try {
+      await enqueueWrite(() => api.saveDiary(payload));
+      if (revisionRef.current === revision) setDirty(false);
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      await queryClient.invalidateQueries({ queryKey: ["diary", date] });
+    } catch (e) {
+      setDirty(true);
+      showNotice(errorMessage(e, lang, t, "pageSaveFailed"));
+    }
+  };
+  const changePaper = async (next: DiaryPaper) => {
+    const request = ++paperRequest.current;
+    setPaper(next);
+    queryClient.setQueryData(["diary", date], (old: { entry: DiaryEntry | null; paper: DiaryPaper } | undefined) =>
+      old ? { ...old, paper: next } : old,
+    );
+    try {
+      const result = await api.updateDiaryPaper({ date, paper: next });
+      if (paperRequest.current === request) setPaper(result.paper);
+    } catch (e) {
+      if (paperRequest.current === request) {
+        setPaper(initialPaper);
+        await queryClient.invalidateQueries({ queryKey: ["diary", date] });
+        showNotice(errorMessage(e, lang, t, "paperSaveFailed"));
+      }
+    }
+  };
+  useEffect(() => {
+    if (mode !== "select") setSelectedStrokeIndex(null);
+    if (mode === "doodle") {
+      setSelectedUid(null);
+      setEditingUid(null);
+    }
+  }, [mode]);
+  useEffect(() => {
+    const el = pageRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setPageWidth(el.getBoundingClientRect().width));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!initialMismatchRef.current) return;
+    initialMismatchRef.current = false;
+    void autoPersist(initialContent.doodle, initialContent.items, orientation);
+    // Mount-only: persist the load-time remap once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    const prev = orientationRef.current;
+    if (prev === orientation) return;
+    orientationRef.current = orientation;
+    const next = transformDiaryContent(doodle, items, prev, orientation);
+    setDoodle(next.doodle);
+    setItems(next.items);
+    void autoPersist(next.doodle, next.items, orientation);
+    // Only the direction change triggers this; doodle/items are read from
+    // the render in which the direction flipped.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orientation]);
+
+  const entryExistsRef = useRef(entry !== null);
+  const save = useMutation({
+    mutationFn: () => {
+      const revision = revisionRef.current;
+      return enqueueWrite(() =>
+        api.saveDiary(diaryPayload(doodle, items, orientation)),
+      ).then((result) => ({ result, revision }));
+    },
+    onSuccess: async ({ revision }) => {
+      entryExistsRef.current = true;
+      if (revisionRef.current === revision) setDirty(false);
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      await queryClient.invalidateQueries({ queryKey: ["diary", date] });
+      showNotice(t("pageSaved"));
+    },
+    onError: (e) =>
+      showNotice(errorMessage(e, lang, t, "pageSaveFailed")),
+  });
+  const remove = useMutation({
+    mutationFn: () => enqueueWrite(() => api.deleteDiary({ date })),
+    onSuccess: async () => {
+      entryExistsRef.current = false;
+      revisionRef.current += 1;
+      setDoodle([]);
+      setItems([]);
+      setDirty(false);
+      setConfirmDelete(false);
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      await queryClient.invalidateQueries({ queryKey: ["diary", date] });
+      showNotice(t("pageDeleted"));
+    },
+    onError: (e) => showNotice(errorMessage(e, lang, t, "pageDeleteFailed")),
+  });
+
+  // Autosave: edits persist on their own shortly after they settle, and
+  // flush immediately on unmount, so switching tabs (or dates) without
+  // pressing save never loses work.
+  const latestContentRef = useRef({ doodle, items, orientation, dirty });
+  useEffect(() => {
+    latestContentRef.current = { doodle, items, orientation, dirty };
+    if (entry) entryExistsRef.current = true;
+  });
+  const autosaveRetriesRef = useRef(0);
+  const runAutosaveRef = useRef<() => Promise<void>>(async () => undefined);
+  runAutosaveRef.current = async () => {
+    const snap = latestContentRef.current;
+    if (!snap.dirty) return;
+    const payload = diaryPayload(snap.doodle, snap.items, snap.orientation);
+    if (!entryExistsRef.current && payload.doodle.length === 0 && payload.items.length === 0) {
+      setDirty(false);
+      return;
+    }
+    const revision = revisionRef.current;
+    try {
+      await enqueueWrite(() => api.saveDiary(payload));
+      entryExistsRef.current = true;
+      autosaveRetriesRef.current = 0;
+      if (revisionRef.current === revision) setDirty(false);
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      await queryClient.invalidateQueries({ queryKey: ["diary", date] });
+    } catch (e) {
+      if (autosaveRetriesRef.current < 2) {
+        autosaveRetriesRef.current += 1;
+        window.setTimeout(() => void runAutosaveRef.current(), 4000);
+      } else {
+        showNotice(errorMessage(e, lang, t, "pageSaveFailed"));
+      }
+    }
+  };
+  useEffect(() => {
+    if (!dirty) return;
+    const timer = window.setTimeout(() => void runAutosaveRef.current(), 900);
+    return () => window.clearTimeout(timer);
+  }, [dirty, doodle, items]);
+  useEffect(
+    () => () => {
+      if (latestContentRef.current.dirty) void runAutosaveRef.current();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (dirty) return;
+    const incoming = diaryEntryContent(entry, orientation);
+    const localItems = items.filter((i) => i.kind !== "text" || (i.text ?? "").trim());
+    if (
+      JSON.stringify(incoming.doodle) === JSON.stringify(doodle) &&
+      JSON.stringify(incoming.items) === JSON.stringify(localItems)
+    ) {
+      return;
+    }
+    setDoodle(incoming.doodle);
+    setItems(incoming.items);
+    if (selectedUid && !incoming.items.some((i) => i.uid === selectedUid)) {
+      setSelectedUid(null);
+    }
+    setSelectedStrokeIndex(null);
+    // Only a fresh entry from the server triggers this; local state is
+    // read from the render in which it arrived.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entry]);
+
+  const handleModeChange = (next: DiaryMode) => {
+    if (next === "move") {
+      if (mode === "move") {
+        setStickerDrawerOpen((open) => !open);
+      } else {
+        setMode("move");
+        setStickerDrawerOpen(true);
+      }
+    } else {
+      setMode(next);
+      setStickerDrawerOpen(false);
+    }
+  };
+
+  const selected = items.find((i) => i.uid === selectedUid) ?? null;
+  const selectedStroke =
+    selectedStrokeIndex !== null ? (doodle[selectedStrokeIndex] ?? null) : null;
+  // Number stickers may shrink to 3% of the page width — a quarter of
+  // the 12% floor everything else keeps.
+  const selectedIsNumberSticker =
+    selected?.kind === "sticker" &&
+    (state.stickers.find((s) => s.id === selected.refId)?.name.startsWith("num:") ?? false);
+  const updateItem = (uid: string, patch: Partial<PlacedItem>) => {
+    setItems((prev) => prev.map((i) => (i.uid === uid ? { ...i, ...patch } : i)));
+    markDirty();
+  };
+
+  const addItem = (
+    kind: "polaroid" | "sticker" | "stamp",
+    refId: number,
+    aspect: number,
+    scale?: number,
+  ) => {
+    const uid = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setItems((prev) => [
+      ...prev,
+      {
+        uid,
+        kind,
+        refId,
+        x: 0.5 + (Math.random() * 0.16 - 0.08),
+        y: 0.58 + (Math.random() * 0.16 - 0.08),
+        scale: scale ?? (kind === "polaroid" ? 0.24 : kind === "stamp" ? 0.15 : 0.18),
+        rotation: 0,
+        aspect,
+      },
+    ]);
+    setSelectedUid(uid);
+    setSelectedStrokeIndex(null);
+    markDirty();
+  };
+
+  const onImportPhoto = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (photoImportRef.current) photoImportRef.current.value = "";
+    if (!file) return;
+    try {
+      setImportImage(await prepareImage(file, 1600, "jpeg"));
+    } catch (e) {
+      showNotice(errorMessage(e, lang, t, "attachFailed"));
+    }
+  };
+
+  const attachImportedPhoto = async (
+    image: { dataBase64: string; mimeType: string },
+    aspect: number,
+    scale: number,
+  ) => {
+    if (importSaving) return;
+    setImportSaving(true);
+    try {
+      const { id } = await api.addSticker({ image, name: "" });
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      addItem("sticker", id, aspect, scale);
+      setImportImage(null);
+      showNotice(t("photoPasted"));
+    } catch (e) {
+      showNotice(errorMessage(e, lang, t, "attachFailed"));
+    } finally {
+      setImportSaving(false);
+    }
+  };
+
+  const addTextBox = (x: number, y: number) => {
+    const uid = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const width = pageRef.current?.getBoundingClientRect().width ?? 800;
+    setItems((prev) => [
+      ...prev.filter((i) => i.kind !== "text" || (i.text ?? "").trim()),
+      {
+        uid,
+        kind: "text",
+        refId: 0,
+        x: Math.min(0.9, Math.max(0.1, x)),
+        y: Math.min(0.92, Math.max(0.08, y)),
+        scale: width < 640 ? 0.66 : 0.38,
+        rotation: 0,
+        aspect: 0.3,
+        text: "",
+        fontSize: Math.min(0.055, Math.max(0.018, 21 / width)),
+        font: "gaegu", // legacy key; renders in the typewriter face
+        align: "left",
+      },
+    ]);
+    setSelectedUid(uid);
+    setSelectedStrokeIndex(null);
+    setEditingUid(uid);
+    markDirty();
+  };
+
+  const removeItem = (uid: string) => {
+    setItems((prev) => prev.filter((i) => i.uid !== uid));
+    if (selectedUid === uid) setSelectedUid(null);
+    if (editingUid === uid) setEditingUid(null);
+    markDirty();
+  };
+
+  const removeStroke = (index: number) => {
+    setDoodle((prev) => prev.filter((_, i) => i !== index));
+    setSelectedStrokeIndex(null);
+    markDirty();
+  };
+
+  // Topmost visible doodle stroke under a point, for the select tool.
+  // Erase strokes are invisible masks, so they are never picked.
+  const hitTestStroke = (clientX: number, clientY: number): number | null => {
+    const rect = pageRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    for (let i = doodle.length - 1; i >= 0; i -= 1) {
+      const stroke = doodle[i];
+      if (!stroke || stroke.erase || stroke.points.length === 0) continue;
+      const threshold = Math.max(16, (stroke.width * rect.width) / 2 + 10);
+      const pts = stroke.points.map(
+        ([x, y]) => [x * rect.width, y * rect.height] as [number, number],
+      );
+      let nearest = Number.POSITIVE_INFINITY;
+      if (pts.length === 1) {
+        const [x = 0, y = 0] = pts[0] ?? [];
+        nearest = Math.hypot(px - x, py - y);
+      }
+      for (let j = 0; j + 1 < pts.length; j += 1) {
+        const [ax = 0, ay = 0] = pts[j] ?? [];
+        const [bx = 0, by = 0] = pts[j + 1] ?? [];
+        const dx = bx - ax;
+        const dy = by - ay;
+        const lengthSq = dx * dx + dy * dy;
+        const t =
+          lengthSq === 0
+            ? 0
+            : Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / lengthSq));
+        nearest = Math.min(nearest, Math.hypot(px - (ax + t * dx), py - (ay + t * dy)));
+        if (nearest <= threshold) break;
+      }
+      if (nearest <= threshold) return i;
+    }
+    return null;
+  };
+
+  // Deleting a sticker from the drawer removes it from the library
+  // for good; copies already pasted on this page come off with it.
+  const deleteStickerFromDrawer = useMutation({
+    mutationFn: (id: number) => api.deleteSticker({ id }),
+    onSuccess: async (_result, id) => {
+      if (items.some((i) => i.kind === "sticker" && i.refId === id)) {
+        setItems((prev) => prev.filter((i) => !(i.kind === "sticker" && i.refId === id)));
+        if (selected?.kind === "sticker" && selected.refId === id) setSelectedUid(null);
+        markDirty();
+      }
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      showNotice(t("stickerDeleted"));
+    },
+    onError: (e) => showNotice(errorMessage(e, lang, t, "stickerDeleteFailed")),
+  });
+
+  const startItemDrag = (e: ReactPointerEvent, item: PlacedItem) => {
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setSelectedUid(item.uid);
+    setSelectedStrokeIndex(null);
+    dragRef.current = {
+      uid: item.uid,
+      startX: e.clientX,
+      startY: e.clientY,
+      itemX: item.x,
+      itemY: item.y,
+    };
+  };
+  const moveItemDrag = (e: ReactPointerEvent, item: PlacedItem) => {
+    const drag = dragRef.current;
+    const rect = pageRef.current?.getBoundingClientRect();
+    if (!drag || drag.uid !== item.uid || !rect) return;
+    updateItem(item.uid, {
+      x: Math.min(1.05, Math.max(-0.05, drag.itemX + (e.clientX - drag.startX) / rect.width)),
+      y: Math.min(1.05, Math.max(-0.05, drag.itemY + (e.clientY - drag.startY) / rect.height)),
+    });
+  };
+  const endItemDrag = () => {
+    dragRef.current = null;
+  };
+
+  const exportItems = () =>
+    items.flatMap((item) => {
+      if (item.kind === "text") {
+        return (item.text ?? "").trim() ? [{ ...item, imageUrl: "" }] : [];
+      }
+      if (item.kind === "polaroid") {
+        const pol = state.polaroids.find((x) => x.id === item.refId);
+        if (!pol) return [];
+        return [{ ...item, imageUrl: pol.imageUrl, caption: pol.caption, date: pol.date, doodle: pol.doodle as Stroke[] }];
+      }
+      if (item.kind === "stamp") {
+        const stamp = state.stamps.find((x) => x.id === item.refId);
+        if (!stamp) return [];
+        return [{ ...item, imageUrl: stamp.imageUrl, doodle: stamp.doodle as Stroke[] }];
+      }
+      const st = state.stickers.find((x) => x.id === item.refId);
+      return st ? [{ ...item, imageUrl: st.imageUrl, stickerName: st.name }] : [];
+    });
+
+  const exportImage = async () => {
+    setExporting(true);
+    try {
+      const canvas = await renderDiaryExport({ date, items: exportItems(), doodle, orientation, paper, lang });
+      const result = await shareCanvasImage(canvas, `diary-${date}.jpg`);
+      showNotice(
+        result === "shared" ? t("pageShared") : t("pageDownloaded"),
+      );
+    } catch (e) {
+      showNotice(errorMessage(e, lang, t, "exportFailed"));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const shareToGroup = async () => {
+    const groupId = shareGroupId ?? groups[0]?.id;
+    if (!groupId) {
+      showNotice(t("makeGroupFirst"));
+      return;
+    }
+    setSharing(true);
+    try {
+      const canvas = await renderDiaryExport({ date, items: exportItems(), doodle, orientation, paper, lang });
+      const firstText = items.find((i) => i.kind === "text" && (i.text ?? "").trim())?.text?.trim();
+      await api.addGroupPost({
+        groupId,
+        image: canvasToJpegBase64(canvas),
+        caption: firstText?.split("\n")[0]?.slice(0, 60) || prettyDate(date, lang),
+        authorName: "",
+      });
+      await queryClient.invalidateQueries({ queryKey: ["groups"] });
+      const groupName = groups.find((g) => g.id === groupId)?.name ?? t("tabGroups");
+      showNotice(t("sharedToGroup", { group: groupName }));
+    } catch (e) {
+      showNotice(errorMessage(e, lang, t, "groupShareFailed"));
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  return (
+    <div className="relative">
+      <DiaryFloatingMenu
+        mode={mode}
+        setMode={handleModeChange}
+        stickerDrawerOpen={stickerDrawerOpen}
+        pageRef={pageRef}
+        paper={paper}
+        onPaperChange={changePaper}
+        orientation={orientation}
+        onOrientationChange={onOrientationChange}
+        {...backgroundControls}
+      />
+
+      <div
+        ref={pageRef}
+        role="group"
+        tabIndex={0}
+        aria-label={t("diaryPageLabel")}
+        onKeyDown={(e) => {
+          if (mode === "text" && e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+            e.preventDefault();
+            addTextBox(0.5, 0.4);
+          }
+          if (
+            (mode === "select" || mode === "move") &&
+            e.target === e.currentTarget &&
+            (e.key === "Delete" || e.key === "Backspace")
+          ) {
+            e.preventDefault();
+            if (selected) removeItem(selected.uid);
+            else if (selectedStrokeIndex !== null) removeStroke(selectedStrokeIndex);
+          }
+        }}
+        className={`diary-paper ${paperClassName(paper)} relative w-full select-none overflow-hidden rounded-[3px] outline-none transition-[aspect-ratio] duration-300 focus-visible:ring-2 focus-visible:ring-[#14171d] ${
+          orientation === "portrait" ? "aspect-[5/7]" : "aspect-[7/5]"
+        } ${mode === "text" ? "cursor-text" : ""}`}
+        style={paperStyleVars(paper) as CSSProperties}
+        onPointerDownCapture={(e) => {
+          // Select tool: doodle strokes render above pasted items, so a
+          // stroke under the tap wins over whatever sits beneath it.
+          if (mode !== "select") return;
+          if ((e.target as HTMLElement).closest("button")) return;
+          const index = hitTestStroke(e.clientX, e.clientY);
+          if (index === null) return;
+          const stroke = doodle[index];
+          if (!stroke) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setSelectedStrokeIndex(index);
+          setSelectedUid(null);
+          setEditingUid(null);
+          strokeDragRef.current = {
+            index,
+            startX: e.clientX,
+            startY: e.clientY,
+            points: stroke.points,
+          };
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          const drag = strokeDragRef.current;
+          const rect = pageRef.current?.getBoundingClientRect();
+          if (!drag || !rect) return;
+          const dx = (e.clientX - drag.startX) / rect.width;
+          const dy = (e.clientY - drag.startY) / rect.height;
+          if (Math.abs(dx) + Math.abs(dy) < 0.001) return;
+          setDoodle((prev) =>
+            prev.map((stroke, i) =>
+              i === drag.index
+                ? {
+                    ...stroke,
+                    points: drag.points.map(
+                      ([x, y]) => [x + dx, y + dy] as [number, number],
+                    ),
+                  }
+                : stroke,
+            ),
+          );
+          markDirty();
+        }}
+        onPointerDown={(e) => {
+          // Taps on an existing text box / its controls are theirs, not a
+          // new box. Everything else on the paper counts, even where a
+          // pasted polaroid or sticker sits (they are pointer-transparent
+          // outside move mode).
+          if ((e.target as HTMLElement).closest("[data-diary-control]")) {
+            pageTapRef.current = null;
+            return;
+          }
+          if (mode === "move" || mode === "select") {
+            setSelectedUid(null);
+            setSelectedStrokeIndex(null);
+            return;
+          }
+          if (mode !== "text") return;
+          // Remember the tap; the box is created on pointer-up so a
+          // scroll-drag across the page doesn't spawn one, and so the
+          // new textarea can take focus (and the keyboard) cleanly.
+          pageTapRef.current = { x: e.clientX, y: e.clientY, at: Date.now() };
+        }}
+        onPointerUp={(e) => {
+          strokeDragRef.current = null;
+          const tap = pageTapRef.current;
+          pageTapRef.current = null;
+          if (!tap || mode !== "text") return;
+          if (Date.now() - tap.at > 700) return;
+          if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 12) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          addTextBox((e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height);
+        }}
+        onPointerCancel={() => {
+          pageTapRef.current = null;
+          strokeDragRef.current = null;
+        }}
+      >
+        <BinderRings />
+        {items.map((item) => {
+          if (item.kind === "text") {
+            return (
+              <DiaryTextBox
+                key={item.uid}
+                item={item}
+                mode={mode}
+                selected={selectedUid === item.uid}
+                editing={editingUid === item.uid}
+                pageWidth={pageWidth}
+                onSelect={() => setSelectedUid(item.uid)}
+                onEditingChange={(editing) => setEditingUid(editing ? item.uid : null)}
+                onChange={(text) => updateItem(item.uid, { text })}
+                onRemove={() => removeItem(item.uid)}
+                onDragStart={(e) => startItemDrag(e, item)}
+                onDragMove={(e) => moveItemDrag(e, item)}
+                onDragEnd={endItemDrag}
+              />
+            );
+          }
+          const polaroid =
+            item.kind === "polaroid"
+              ? state.polaroids.find((p) => p.id === item.refId)
+              : undefined;
+          const sticker =
+            item.kind === "sticker"
+              ? state.stickers.find((s) => s.id === item.refId)
+              : undefined;
+          const stamp =
+            item.kind === "stamp"
+              ? state.stamps.find((s) => s.id === item.refId)
+              : undefined;
+          if (!polaroid && !sticker && !stamp) return null;
+          const isSelected = selectedUid === item.uid;
+          return (
+            <div
+              key={item.uid}
+              role="button"
+              aria-label={item.kind === "polaroid" ? t("attachedPolaroid") : item.kind === "stamp" ? t("attachedStamp") : t("attachedSticker")}
+              className="absolute z-10"
+              style={{
+                left: `${item.x * 100}%`,
+                top: `${item.y * 100}%`,
+                width: `${item.scale * 100}%`,
+                aspectRatio: `1 / ${
+                  polaroid ? POLAROID_SIZES[polaroid.size].frameAspect : stamp ? STAMP.frameAspect : item.aspect
+                }`,
+                transform: `translate(-50%, -50%) rotate(${item.rotation}deg)`,
+                touchAction: mode === "move" || mode === "select" ? "none" : "auto",
+                pointerEvents: mode === "move" || mode === "select" ? "auto" : "none",
+                cursor: mode === "move" || mode === "select" ? "grab" : "default",
+                // Selection glow follows the print/sticker alpha edge
+                // rather than a rectangle floating outside the frame.
+                filter: isSelected
+                  ? "drop-shadow(0 0 2px rgba(109,92,255,0.95)) drop-shadow(0 6px 14px rgba(109,92,255,0.4))"
+                  : undefined,
+              }}
+              onPointerDown={(e) => {
+                if (mode === "move" || mode === "select") startItemDrag(e, item);
+              }}
+              onPointerMove={(e) => moveItemDrag(e, item)}
+              onPointerUp={endItemDrag}
+            >
+              {polaroid ? (
+                <div className="polaroid-frame relative h-full w-full">
+                  <img
+                    src={polaroid.imageUrl}
+                    alt={polaroid.caption || t("attachedPolaroid")}
+                    draggable={false}
+                    className="polaroid-photo absolute object-cover"
+                    style={{
+                      left: `${POLAROID_SIZES[polaroid.size].padSide}%`,
+                      top: `${
+                        (POLAROID_SIZES[polaroid.size].padTop /
+                          POLAROID_SIZES[polaroid.size].frameAspect)
+                      }%`,
+                      width: `${100 - POLAROID_SIZES[polaroid.size].padSide * 2}%`,
+                      height: `${
+                        (POLAROID_SIZES[polaroid.size].imageHeight /
+                          POLAROID_SIZES[polaroid.size].frameAspect) *
+                        100
+                      }%`,
+                    }}
+                  />
+                  <PolaroidFramePhoto size={polaroid.size} />
+                  <DoodleCanvas
+                    strokes={polaroid.doodle as Stroke[]}
+                    editable={false}
+                    color="#14171d"
+                    penWidth={0.006}
+                    erasing={false}
+                    className="absolute inset-0 z-[3]"
+                  />
+                  {(polaroid.caption || polaroid.date) && (
+                    <span
+                      className="polaroid-caption absolute inset-x-[8%] flex items-baseline justify-between gap-1.5 font-typewriter leading-none text-[#14171d]"
+                      style={{ bottom: "4.5cqw", fontSize: "clamp(6px, 4.8cqw, 17px)" }}
+                    >
+                      <span className="min-w-0 truncate">{polaroid.caption}</span>
+                      {polaroid.date && (
+                        <span className="shrink-0">
+                          {polaroid.date.replaceAll("-", ".")}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </div>
+              ) : stamp ? (
+                <StampFrame imageUrl={stamp.imageUrl} alt={t("attachedStamp")}>
+                  <DoodleCanvas
+                    strokes={stamp.doodle as Stroke[]}
+                    editable={false}
+                    color="#14171d"
+                    penWidth={0.006}
+                    erasing={false}
+                    className="absolute inset-0 z-[3]"
+                  />
+                </StampFrame>
+              ) : sticker && isBasicSticker(sticker.name) ? (
+                <BasicSticker
+                  name={sticker.name}
+                  className="drop-shadow-[0_4px_6px_rgba(15,23,42,0.28)]"
+                />
+              ) : (
+                <img
+                  src={sticker?.imageUrl}
+                  alt={t("attachedSticker")}
+                  draggable={false}
+                  className="h-full w-full object-contain drop-shadow-[0_4px_6px_rgba(15,23,42,0.28)]"
+                />
+              )}
+              {isSelected && (mode === "move" || mode === "select") && (
+                <button
+                  type="button"
+                  data-diary-control
+                  aria-label={t("removeItem")}
+                  title={t("removeItem")}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeItem(item.uid);
+                  }}
+                  className="absolute right-1 top-1 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-slate-900/10 bg-white/95 text-[#e11d48] shadow-md backdrop-blur transition hover:bg-[#fff1f2]"
+                >
+                  <Trash2 size={15} />
+                </button>
+              )}
+            </div>
+          );
+        })}
+
+        <div className="absolute inset-0 z-20" style={{ pointerEvents: "none" }}>
+          <DoodleCanvas
+            strokes={doodle}
+            onChange={(s) => {
+              setDoodle(s);
+              markDirty();
+            }}
+            editable={mode === "doodle"}
+            color={color}
+            penWidth={penWidth}
+            erasing={erasing}
+            brush={brush}
+            className="absolute inset-0"
+          />
+        </div>
+
+        {mode === "select" && selectedStroke && selectedStrokeIndex !== null && (
+          <>
+            <svg
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-30 h-full w-full"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+            >
+              <polyline
+                points={selectedStroke.points
+                  .map(([x, y]) => `${x * 100},${y * 100}`)
+                  .join(" ")}
+                fill="none"
+                stroke="#14171d"
+                strokeWidth={2}
+                strokeDasharray="5 4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+                opacity={0.85}
+              />
+            </svg>
+            {(() => {
+              const xs = selectedStroke.points.map(([x]) => x);
+              const ys = selectedStroke.points.map(([, y]) => y);
+              const minX = Math.min(...xs);
+              const maxX = Math.max(...xs);
+              const minY = Math.min(...ys);
+              const maxY = Math.max(...ys);
+              return (
+                <>
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute z-30 rounded-[4px] border-[1.5px] border-dashed border-[#14171d]"
+                    style={{
+                      left: `${minX * 100}%`,
+                      top: `${minY * 100}%`,
+                      width: `${Math.max(0.01, maxX - minX) * 100}%`,
+                      height: `${Math.max(0.01, maxY - minY) * 100}%`,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-diary-control
+                    aria-label={t("deleteStroke")}
+                    title={t("deleteStroke")}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeStroke(selectedStrokeIndex);
+                    }}
+                    className="absolute z-40 flex h-8 w-8 items-center justify-center rounded-full border border-slate-900/10 bg-white/95 text-[#e11d48] shadow-md backdrop-blur transition hover:bg-[#fff1f2]"
+                    style={{
+                      left: `${Math.min(0.96, Math.max(0.04, maxX)) * 100}%`,
+                      top: `${(minY < 0.14 ? Math.min(0.94, maxY + 0.02) : minY - 0.02) * 100}%`,
+                      transform:
+                        minY < 0.14 ? "translate(-50%, 0)" : "translate(-50%, -100%)",
+                    }}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </>
+              );
+            })()}
+          </>
+        )}
+      </div>
+
+      {mode === "doodle" && (
+        <div className="mt-3 pr-[78px] xl:pr-0">
+          <PenToolbar
+            color={color}
+            setColor={setColor}
+            penWidth={penWidth}
+            setPenWidth={setPenWidth}
+            erasing={erasing}
+            setErasing={setErasing}
+            brush={brush}
+            setBrush={setBrush}
+            strokes={doodle}
+            setStrokes={(s) => {
+              setDoodle(s);
+              markDirty();
+            }}
+          />
+        </div>
+      )}
+
+      {mode === "text" &&
+        (selected?.kind === "text" ? (
+          <div className="mt-3 mr-[78px] flex xl:mr-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-slate-900/5 bg-white/75 px-3 py-2 shadow-sm backdrop-blur">
+            <label className="flex items-center gap-1.5 text-sm">
+              <span className="text-sm font-semibold">{t("textSize")}</span>
+              <input
+                aria-label={t("textSize")}
+                type="range"
+                min={12}
+                max={48}
+                value={Math.round((selected.fontSize ?? 0.03) * (pageWidth || 800))}
+                onChange={(e) =>
+                  updateItem(selected.uid, {
+                    fontSize: Number(e.target.value) / (pageWidth || 800),
+                  })
+                }
+                className="w-24 accent-[#14171d]"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-sm">
+              <span className="text-sm font-semibold">{t("boxWidth")}</span>
+              <input
+                aria-label={t("boxWidth")}
+                type="range"
+                min={15}
+                max={90}
+                value={Math.round(selected.scale * 100)}
+                onChange={(e) => updateItem(selected.uid, { scale: Number(e.target.value) / 100 })}
+                className="w-24 accent-[#14171d]"
+              />
+            </label>
+            <TextAlignPicker
+              value={selected.align}
+              onChange={(align) => updateItem(selected.uid, { align })}
+            />
+          </div>
+        ) : null)}
+
+      {(mode === "move" || mode === "select") && (
+        <div className="mt-3 space-y-2">
+          {selected ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-black/5 bg-white/75 px-3 py-2 shadow-sm backdrop-blur">
+              <label className="flex items-center gap-1.5 text-sm">
+                <span className="text-sm font-semibold">{t("size")}</span>
+                <input
+                  aria-label={t("size")}
+                  type="range"
+                  min={selectedIsNumberSticker ? 3 : selected.kind === "stamp" ? 6 : 12}
+                  max={80}
+                  step={selectedIsNumberSticker ? 0.5 : 1}
+                  value={
+                    selectedIsNumberSticker
+                      ? Math.round(selected.scale * 1000) / 10
+                      : Math.round(selected.scale * 100)
+                  }
+                  onChange={(e) => updateItem(selected.uid, { scale: Number(e.target.value) / 100 })}
+                  className="w-24 accent-[#14171d]"
+                />
+              </label>
+              <label className="flex items-center gap-1.5 text-sm">
+                <span className="text-sm font-semibold">{t("angle")}</span>
+                <input
+                  aria-label={t("angle")}
+                  type="range"
+                  min={-45}
+                  max={45}
+                  value={Math.round(selected.rotation)}
+                  onChange={(e) => updateItem(selected.uid, { rotation: Number(e.target.value) })}
+                  className="w-24 accent-[#14171d]"
+                />
+              </label>
+              {selected.kind === "text" && (
+                <>
+                  <label className="flex items-center gap-1.5 text-sm">
+                    <span className="text-sm font-semibold">{t("textSize")}</span>
+                    <input
+                      aria-label={t("textSize")}
+                      type="range"
+                      min={12}
+                      max={48}
+                      value={Math.round((selected.fontSize ?? 0.03) * (pageWidth || 800))}
+                      onChange={(e) =>
+                        updateItem(selected.uid, {
+                          fontSize: Number(e.target.value) / (pageWidth || 800),
+                        })
+                      }
+                      className="w-24 accent-[#14171d]"
+                    />
+                  </label>
+                  <TextAlignPicker
+                    value={selected.align}
+                    onChange={(align) => updateItem(selected.uid, { align })}
+                  />
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setItems((prev) => {
+                    const rest = prev.filter((i) => i.uid !== selected.uid);
+                    return [...rest, selected];
+                  });
+                  markDirty();
+                }}
+                className="rounded-full bg-[#e2e9f2] px-3 py-1.5 font-hand text-base"
+              >
+                {t("bringToFront")}
+              </button>
+              <button
+                type="button"
+                onClick={() => removeItem(selected.uid)}
+                className="flex items-center gap-1 rounded-full bg-[#f6d9e8] px-3 py-1.5 font-hand text-base"
+              >
+                <Trash2 size={14} /> {t("removeItem")}
+              </button>
+            </div>
+          ) : mode === "select" && selectedStroke && selectedStrokeIndex !== null ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-black/5 bg-white/75 px-3 py-2 shadow-sm backdrop-blur">
+              <span className="text-sm font-semibold">{t("drawingStroke")}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDoodle((prev) => {
+                    const rest = prev.filter((_, i) => i !== selectedStrokeIndex);
+                    return [...rest, selectedStroke];
+                  });
+                  setSelectedStrokeIndex(doodle.length - 1);
+                  markDirty();
+                }}
+                className="rounded-full bg-[#e2e9f2] px-3 py-1.5 font-hand text-base"
+              >
+                {t("bringToFront")}
+              </button>
+              <button
+                type="button"
+                onClick={() => removeStroke(selectedStrokeIndex)}
+                className="flex items-center gap-1 rounded-full bg-[#f6d9e8] px-3 py-1.5 font-hand text-base"
+              >
+                <Trash2 size={14} /> {t("removeItem")}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      <div className="mt-4 flex flex-nowrap items-center gap-2">
+        <button
+          type="button"
+          aria-label={t("save")}
+          onClick={() => save.mutate()}
+          disabled={save.isPending}
+          className="relative flex h-11 w-11 items-center justify-center rounded-full bg-[#14171d] text-white shadow-sm transition disabled:opacity-50"
+        >
+          <Save size={19} className={save.isPending ? "animate-pulse" : undefined} />
+          {dirty && !save.isPending && (
+            <span
+              aria-hidden="true"
+              className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[#ff4d8d]"
+            />
+          )}
+        </button>
+        <button
+          type="button"
+          aria-label={t("shareImage")}
+          onClick={() => void exportImage()}
+          disabled={exporting}
+          className="flex h-11 w-11 items-center justify-center rounded-full border border-black/10 bg-white/80 text-[#14171d] backdrop-blur transition disabled:opacity-50"
+        >
+          <Share2 size={19} className={exporting ? "animate-pulse" : undefined} />
+        </button>
+        {entry &&
+          (confirmDelete ? (
+            <button
+              type="button"
+              onClick={() => remove.mutate()}
+              className="rounded-full bg-[#e11d48] px-4 py-2.5 font-hand text-xl text-white"
+            >
+              {t("reallyDelete")}
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label={t("deleteDiaryPage")}
+              onClick={() => setConfirmDelete(true)}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-black/5 bg-white/80 shadow-sm backdrop-blur"
+            >
+              <Trash2 size={18} />
+            </button>
+          ))}
+        <label className="ml-auto min-w-0 shrink">
+          <span className="sr-only">{t("pickDate")}</span>
+          <input
+            aria-label={t("pickDate")}
+            type="date"
+            value={date}
+            onChange={(e) => e.target.value && setDate(e.target.value)}
+            className="h-11 w-[126px] max-w-full rounded-full border border-black/10 bg-white/80 px-2.5 font-mono text-[12px] font-medium tracking-wide text-[#14171d] shadow-sm outline-none backdrop-blur transition focus:border-[#14171d] sm:w-[150px] sm:px-4 sm:text-[13px]"
+          />
+        </label>
+      </div>
+      <input
+        ref={photoImportRef}
+        aria-label={t("importPhoto")}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => void onImportPhoto(e.target.files)}
+      />
+      <StickerDrawer
+        state={state}
+        showNotice={showNotice}
+        open={stickerDrawerOpen}
+        onClose={() => setStickerDrawerOpen(false)}
+        onAttachSticker={(id, aspect) => addItem("sticker", id, aspect)}
+        onAttachPolaroid={(id, aspect) => addItem("polaroid", id, aspect)}
+        onAttachStamp={(id, aspect) => addItem("stamp", id, aspect)}
+        onImportPhoto={() => photoImportRef.current?.click()}
+        onDeleteSticker={async (id) => {
+          await deleteStickerFromDrawer.mutateAsync(id);
+        }}
+      />
+      {importImage && (
+        <PhotoImportEditor
+          image={importImage}
+          saving={importSaving}
+          onCancel={() => setImportImage(null)}
+          onAttach={(image, aspect, scale) =>
+            void attachImportedPhoto(image, aspect, scale)
+          }
+        />
+      )}
+      {groups.length > 0 && (
+        <div className="mt-2 mr-[70px] flex flex-wrap items-center gap-2 rounded-2xl border border-black/5 bg-white/65 px-3 py-2.5 backdrop-blur xl:mr-0">
+          <Users size={17} className="text-[var(--dim)]" />
+          <label className="flex items-center gap-1.5 text-sm">
+            <span className="sr-only">{t("shareGroup")}</span>
+            <select
+              aria-label={t("shareGroup")}
+              value={shareGroupId ?? groups[0]?.id ?? ""}
+              onChange={(e) => setShareGroupId(Number(e.target.value))}
+              className="rounded-full border border-black/10 bg-white px-3 py-1.5 text-sm font-semibold outline-none"
+            >
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            onClick={() => void shareToGroup()}
+            disabled={sharing}
+            className="rounded-full bg-[#dedaff] px-4 py-1.5 font-hand text-lg disabled:opacity-50"
+          >
+            {sharing ? t("sharing") : t("shareFinished")}
+          </button>
+          <span className="text-xs text-[var(--dim)]">{t("oneImageOnly")}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Icon-only left / center / right alignment for the selected text box. */
+function TextAlignPicker({
+  value,
+  onChange,
+}: {
+  value: TextAlign | undefined;
+  onChange: (align: TextAlign) => void;
+}) {
+  const { t } = useLanguage();
+  const options: { key: TextAlign; labelKey: TranslationKey; icon: typeof AlignLeft }[] = [
+    { key: "left", labelKey: "alignLeft", icon: AlignLeft },
+    { key: "center", labelKey: "alignCenter", icon: AlignCenter },
+    { key: "right", labelKey: "alignRight", icon: AlignRight },
+  ];
+  const current = value ?? "left";
+  return (
+    <div
+      className="flex items-center gap-1 rounded-full bg-white/55 p-1 ring-1 ring-black/5"
+      role="group"
+      aria-label={t("textAlignment")}
+    >
+      {options.map(({ key, labelKey, icon: Icon }) => (
+        <button
+          key={key}
+          type="button"
+          aria-label={t(labelKey)}
+          aria-pressed={current === key}
+          title={t(labelKey)}
+          onClick={() => onChange(key)}
+          className={`flex h-8 w-8 items-center justify-center rounded-full transition ${
+            current === key
+              ? "bg-[#14171d] text-white"
+              : "text-[#5f6875] hover:bg-white hover:text-[#14171d]"
+          }`}
+        >
+          <Icon size={16} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A free-placed text box: tap the page to create, grip to move. */
+function DiaryTextBox({
+  item,
+  mode,
+  selected,
+  editing,
+  pageWidth,
+  onSelect,
+  onEditingChange,
+  onChange,
+  onRemove,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
+}: {
+  item: PlacedItem;
+  mode: DiaryMode;
+  selected: boolean;
+  editing: boolean;
+  pageWidth: number;
+  onSelect: () => void;
+  onEditingChange: (editing: boolean) => void;
+  onChange: (text: string) => void;
+  onRemove: () => void;
+  onDragStart: (e: ReactPointerEvent) => void;
+  onDragMove: (e: ReactPointerEvent) => void;
+  onDragEnd: () => void;
+}) {
+  const { t } = useLanguage();
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+  const text = item.text ?? "";
+  const fontPx = Math.max(12, (item.fontSize ?? 0.03) * (pageWidth || 800));
+
+  // Grow with content so the box hugs its text at any page width.
+  useEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [text, fontPx, item.scale, item.font, item.align, pageWidth]);
+
+  useEffect(() => {
+    if (!editing || mode !== "text") return;
+    // Focus on the next frame, after the tap that created the box has
+    // fully settled, so the caret (and phone keyboard) actually lands.
+    const frame = requestAnimationFrame(() => {
+      const el = areaRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editing, mode]);
+
+  return (
+    <div
+      data-diary-control
+      className="absolute z-10"
+      style={{
+        left: `${item.x * 100}%`,
+        top: `${item.y * 100}%`,
+        width: `${item.scale * 100}%`,
+        transform: `translate(-50%, -50%) rotate(${item.rotation}deg)`,
+        pointerEvents: mode === "doodle" ? "none" : "auto",
+        touchAction: mode === "move" || mode === "select" ? "none" : "auto",
+        cursor: mode === "move" || mode === "select" ? "grab" : "text",
+        outline: selected && mode !== "doodle" ? "1.5px dashed #14171d" : "none",
+        outlineOffset: 5,
+        borderRadius: 4,
+      }}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        if (mode === "move" || mode === "select") onDragStart(e);
+        else onSelect();
+      }}
+      onPointerMove={onDragMove}
+      onPointerUp={onDragEnd}
+    >
+      {selected && mode !== "doodle" && (
+        <div
+          className={`absolute left-0 z-10 flex gap-1 ${item.y < 0.18 ? "top-full mt-2" : "-top-10"}`}
+        >
+          {mode === "text" && (
+            <button
+              type="button"
+              aria-label={t("moveTextBox")}
+              title={t("moveTextBox")}
+              className="flex h-8 w-8 cursor-grab touch-none items-center justify-center rounded-full border border-slate-900/10 bg-white/90 text-[#5f6875] shadow-sm backdrop-blur active:cursor-grabbing"
+              onPointerDown={onDragStart}
+              onPointerMove={onDragMove}
+              onPointerUp={onDragEnd}
+            >
+              <GripVertical size={15} />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label={t("deleteTextBox")}
+            title={t("deleteTextBox")}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-900/10 bg-white/90 text-[#5f6875] shadow-sm backdrop-blur transition hover:text-[#e11d48]"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={onRemove}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+      <textarea
+        ref={areaRef}
+        aria-label={t("textBox")}
+        value={text}
+        rows={1}
+        maxLength={2000}
+        placeholder={selected || editing ? t("writePlaceholder") : ""}
+        readOnly={mode !== "text"}
+        onChange={(e) => onChange(e.target.value)}
+        onFocus={() => {
+          onSelect();
+          onEditingChange(true);
+        }}
+        onBlur={() => {
+          // Keep an empty box: it used to vanish here the moment the
+          // tap's focus shuffle blurred it, so it looked like no box
+          // was ever created. Empty boxes are dropped on save and
+          // replaced by the next tap; the X removes one by hand.
+          onEditingChange(false);
+        }}
+        className="w-full resize-none overflow-hidden bg-transparent leading-[1.35] text-[#14171d] caret-[#14171d] outline-none placeholder:text-[#8a94a3]/80"
+        style={{
+          fontSize: fontPx,
+          fontFamily: textFont(item.font).family,
+          textAlign: item.align ?? "left",
+          minHeight: fontPx * 1.35,
+          pointerEvents: mode === "text" ? "auto" : "none",
+        }}
+      />
+    </div>
+  );
+}
+
+const PAPER_TYPES: { key: PaperType; labelKey: TranslationKey }[] = [
+  { key: "grid", labelKey: "paperGrid" },
+  { key: "crumpled", labelKey: "paperCrumpled" },
+  { key: "plain", labelKey: "paperPlain" },
+  { key: "pattern", labelKey: "paperPattern" },
+];
+
+const PAPER_PATTERNS: { key: PaperPattern; labelKey: TranslationKey }[] = [
+  { key: "dots", labelKey: "patternDots" },
+  { key: "checker", labelKey: "patternChecker" },
+  { key: "stripes", labelKey: "patternStripes" },
+  { key: "stars", labelKey: "patternStars" },
+];
+
+function clampMenuPosition(x: number, y: number, collapsed = false) {
+  // Reserve the menu's own height plus a margin so it never slides
+  // under the bottom tab bar; a collapsed menu is far shorter, so it
+  // may sit lower (expanding re-clamps it back into view).
+  const reservedHeight = collapsed ? 112 : 466;
+  return {
+    x: Math.min(Math.max(8, x), Math.max(8, window.innerWidth - 66)),
+    y: Math.min(Math.max(72, y), Math.max(72, window.innerHeight - reservedHeight)),
+  };
+}
+
+function DiaryFloatingMenu({
+  mode,
+  setMode,
+  stickerDrawerOpen,
+  pageRef,
+  paper,
+  onPaperChange,
+  orientation,
+  onOrientationChange,
+  background,
+  backgroundSaving,
+  onPreviewBackgroundColor,
+  onSaveBackgroundColor,
+  onUploadBackground,
+  onClearBackgroundImage,
+}: {
+  mode: DiaryMode;
+  setMode: (mode: DiaryMode) => void;
+  stickerDrawerOpen: boolean;
+  pageRef: RefObject<HTMLDivElement | null>;
+  paper: DiaryPaper;
+  onPaperChange: (paper: DiaryPaper) => Promise<void>;
+  orientation: Orientation;
+  onOrientationChange: (orientation: Orientation) => Promise<void>;
+} & BackgroundControls) {
+  const { t } = useLanguage();
+  const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem("diary-floating-menu-collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [panel, setPanel] = useState<"paper" | "backdrop" | null>(null);
+  const [draftColor, setDraftColor] = useState(background.color);
+  const [draftPaperColor, setDraftPaperColor] = useState(paper.color);
+  const [draftAccentColor, setDraftAccentColor] = useState(paper.accentColor);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const dragRef = useRef<{ pointerId: number; dx: number; dy: number } | null>(null);
+  const colorTimer = useRef<number | undefined>(undefined);
+  const pendingColor = useRef<string | null>(null);
+  const paperColorTimer = useRef<number | undefined>(undefined);
+  const pendingPaper = useRef<DiaryPaper | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("diary-floating-menu-position");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { xRatio?: unknown; yRatio?: unknown };
+        if (typeof parsed.xRatio === "number" && typeof parsed.yRatio === "number") {
+          setPosition(
+            clampMenuPosition(
+              parsed.xRatio * window.innerWidth,
+              parsed.yRatio * window.innerHeight,
+              collapsed,
+            ),
+          );
+          return;
+        }
+      }
+    } catch {
+      // A blocked localStorage should not keep the menu from appearing.
+    }
+    const rect = pageRef.current?.getBoundingClientRect();
+    const desiredX =
+      rect && rect.right + 68 <= window.innerWidth ? rect.right + 14 : window.innerWidth - 68;
+    // Default to the upper right so the menu never covers the
+    // save/share/delete + date row under the page.
+    setPosition(
+      clampMenuPosition(desiredX, rect ? rect.top + 8 : window.innerHeight * 0.16, collapsed),
+    );
+    // Runs once on mount; `collapsed` is its initial persisted value.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageRef]);
+
+  useEffect(() => {
+    const onResize = () =>
+      setPosition((prev) => (prev ? clampMenuPosition(prev.x, prev.y, collapsed) : prev));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [collapsed]);
+
+  useEffect(() => {
+    if (panel === "backdrop") setDraftColor(background.color);
+    if (panel === "paper") {
+      setDraftPaperColor(paper.color);
+      setDraftAccentColor(paper.accentColor);
+    }
+  }, [background.color, paper.accentColor, paper.color, panel]);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(colorTimer.current);
+      window.clearTimeout(paperColorTimer.current);
+      if (pendingColor.current) void onSaveBackgroundColor(pendingColor.current);
+    },
+    // The pending color is flushed once when the diary unmounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const persistPosition = (next: { x: number; y: number }) => {
+    try {
+      window.localStorage.setItem(
+        "diary-floating-menu-position",
+        JSON.stringify({ xRatio: next.x / window.innerWidth, yRatio: next.y / window.innerHeight }),
+      );
+    } catch {
+      // Position persistence is a convenience only.
+    }
+  };
+
+  const toggleCollapsed = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    setPanel(null);
+    try {
+      window.localStorage.setItem("diary-floating-menu-collapsed", next ? "1" : "0");
+    } catch {
+      // Remembering the collapsed state is a convenience only.
+    }
+    // A collapsed menu may sit lower than the expanded one fits, so
+    // expanding pulls it back up into view.
+    if (!next && position) {
+      const clamped = clampMenuPosition(position.x, position.y, false);
+      setPosition(clamped);
+      persistPosition(clamped);
+    }
+  };
+
+  const scheduleColorSave = (color: string) => {
+    pendingColor.current = color;
+    window.clearTimeout(colorTimer.current);
+    colorTimer.current = window.setTimeout(() => {
+      pendingColor.current = null;
+      void onSaveBackgroundColor(color);
+    }, 450);
+  };
+
+  const flushColorSave = () => {
+    if (!pendingColor.current) return;
+    const color = pendingColor.current;
+    pendingColor.current = null;
+    window.clearTimeout(colorTimer.current);
+    void onSaveBackgroundColor(color);
+  };
+
+
+  const schedulePaperSave = (next: DiaryPaper) => {
+    pendingPaper.current = next;
+    window.clearTimeout(paperColorTimer.current);
+    paperColorTimer.current = window.setTimeout(() => {
+      const pending = pendingPaper.current;
+      pendingPaper.current = null;
+      if (pending) void onPaperChange(pending);
+    }, 350);
+  };
+
+  const flushPaperSave = () => {
+    const pending = pendingPaper.current;
+    if (!pending) return;
+    pendingPaper.current = null;
+    window.clearTimeout(paperColorTimer.current);
+    void onPaperChange(pending);
+  };
+
+
+  const renderPaperColorControls = (kind: "base" | "accent") => {
+    const isBase = kind === "base";
+    const value = isBase ? draftPaperColor : draftAccentColor;
+    const label = isBase ? t("baseColor") : t("accentColor");
+    return (
+      <div className="mt-3">
+        <p className="mb-1.5 text-xs font-bold tracking-[-0.02em] text-[#475061]">{label}</p>
+        <label className="flex items-center gap-2 rounded-2xl border border-black/5 bg-white/70 p-2">
+          <input
+            aria-label={t(isBase ? "customPaperColor" : "customAccentColor")}
+            type="color"
+            value={value}
+            onChange={(e) => {
+              const nextColor = e.target.value;
+              if (isBase) {
+                setDraftPaperColor(nextColor);
+                schedulePaperSave({ ...paper, color: nextColor, accentColor: draftAccentColor });
+              } else {
+                setDraftAccentColor(nextColor);
+                schedulePaperSave({ ...paper, color: draftPaperColor, accentColor: nextColor });
+              }
+            }}
+            onBlur={flushPaperSave}
+            className="h-9 w-11 shrink-0 cursor-pointer rounded-full border border-black/10 bg-transparent p-0.5"
+          />
+          <span className="text-xs uppercase tracking-wide text-[#5f6875]">{value}</span>
+          <span className="ml-auto text-xs text-[var(--dim)]">{t("custom")}</span>
+        </label>
+      </div>
+    );
+  };
+
+  const modeButtons: { key: DiaryMode; label: string; icon: typeof Type }[] = [
+    { key: "select", label: t("selectTool"), icon: MousePointer2 },
+    { key: "text", label: t("write"), icon: Type },
+    { key: "move", label: t("paste"), icon: StickerIcon },
+    { key: "doodle", label: t("draw"), icon: PenLine },
+  ];
+
+  const panelLeft = position
+    ? Math.min(
+        Math.max(12, position.x > window.innerWidth / 2 ? position.x - 282 : position.x + 64),
+        Math.max(12, window.innerWidth - 284),
+      )
+    : 12;
+  const panelTop = position
+    ? Math.min(Math.max(12, position.y), Math.max(12, window.innerHeight - 580))
+    : 12;
+
+  return (
+    <>
+      {panel && (
+        <div aria-hidden="true" className="fixed inset-0 z-[44]" onClick={() => setPanel(null)} />
+      )}
+      <div
+        ref={menuRef}
+        role="group"
+        aria-label={t("diaryTools")}
+        className="fixed z-[46] flex w-[58px] flex-col items-center gap-1 rounded-full border border-black/10 bg-white/85 p-1.5 shadow-[0_12px_32px_rgba(15,23,42,0.18)] backdrop-blur-xl"
+        style={position ? { left: position.x, top: position.y } : { right: 12, top: 72 }}
+      >
+        <button
+          type="button"
+          aria-label={t("moveMenu")}
+          title={t("moveMenu")}
+          className="flex h-7 w-11 cursor-grab touch-none items-center justify-center rounded-full text-[#8a94a3] transition hover:bg-black/5 active:cursor-grabbing"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            setPanel(null);
+            const rect = menuRef.current?.getBoundingClientRect();
+            dragRef.current = {
+              pointerId: e.pointerId,
+              dx: e.clientX - (position?.x ?? rect?.left ?? 0),
+              dy: e.clientY - (position?.y ?? rect?.top ?? 0),
+            };
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            const drag = dragRef.current;
+            if (!drag || drag.pointerId !== e.pointerId) return;
+            setPosition(clampMenuPosition(e.clientX - drag.dx, e.clientY - drag.dy, collapsed));
+          }}
+          onPointerUp={(e) => {
+            const drag = dragRef.current;
+            if (!drag || drag.pointerId !== e.pointerId) return;
+            const next = clampMenuPosition(e.clientX - drag.dx, e.clientY - drag.dy, collapsed);
+            dragRef.current = null;
+            setPosition(next);
+            persistPosition(next);
+          }}
+          onPointerCancel={() => {
+            dragRef.current = null;
+          }}
+        >
+          <GripVertical size={18} />
+        </button>
+
+        {!collapsed && (
+          <>
+            {modeButtons.map(({ key, label, icon: Icon }) => (
+              <button
+                key={key}
+                type="button"
+                aria-label={t("modeLabel", { label })}
+                aria-pressed={mode === key}
+                aria-expanded={key === "move" ? stickerDrawerOpen : undefined}
+                onClick={() => {
+                  setMode(key);
+                  setPanel(null);
+                }}
+                className={`flex h-11 w-12 items-center justify-center rounded-full transition ${
+                  mode === key ? "bg-[#14171d] text-white" : "text-[#5f6875] hover:bg-black/5"
+                }`}
+              >
+                <Icon size={20} />
+              </button>
+            ))}
+
+            <div aria-hidden="true" className="my-0.5 w-6 border-t border-black/10" />
+            <button
+              type="button"
+              aria-label={t("pageDirection")}
+              aria-pressed={orientation === "portrait"}
+              onClick={() => {
+                setPanel(null);
+                void onOrientationChange(orientation === "portrait" ? "landscape" : "portrait");
+              }}
+              className="flex h-11 w-12 items-center justify-center rounded-full text-[#5f6875] transition hover:bg-black/5"
+            >
+              {orientation === "portrait" ? (
+                <RectangleVertical size={20} />
+              ) : (
+                <RectangleHorizontal size={20} />
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label={t("paperSettings")}
+              aria-expanded={panel === "paper"}
+              onClick={() => setPanel((open) => (open === "paper" ? null : "paper"))}
+              className={`flex h-11 w-12 items-center justify-center rounded-full transition ${
+                panel === "paper" ? "bg-[#e6ebf2] text-[#14171d]" : "text-[#5f6875] hover:bg-black/5"
+              }`}
+            >
+              <Layers size={20} />
+            </button>
+            <button
+              type="button"
+              aria-label={t("backdropSettings")}
+              aria-expanded={panel === "backdrop"}
+              onClick={() => setPanel((open) => (open === "backdrop" ? null : "backdrop"))}
+              className={`flex h-11 w-12 items-center justify-center rounded-full transition ${
+                panel === "backdrop" ? "bg-[#e6ebf2] text-[#14171d]" : "text-[#5f6875] hover:bg-black/5"
+              }`}
+            >
+              <Palette size={20} />
+            </button>
+            <div aria-hidden="true" className="my-0.5 w-6 border-t border-black/10" />
+          </>
+        )}
+        <button
+          type="button"
+          aria-label={collapsed ? t("expandMenu") : t("collapseMenu")}
+          aria-expanded={!collapsed}
+          title={collapsed ? t("expandMenu") : t("collapseMenu")}
+          onClick={toggleCollapsed}
+          className="flex h-8 w-12 items-center justify-center rounded-full text-[#8a94a3] transition hover:bg-black/5 hover:text-[#5f6875]"
+        >
+          {collapsed ? <ChevronDown size={18} /> : <ChevronUp size={18} />}
+        </button>
+      </div>
+
+
+      {panel === "paper" && (
+        <div
+          role="dialog"
+          aria-label={t("paperSettings")}
+          className="fixed z-[46] max-h-[calc(100dvh-24px)] w-[272px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-[24px] border border-black/10 bg-[#fbfcfe]/95 p-4 shadow-[0_18px_44px_rgba(15,23,42,0.22)] backdrop-blur-xl"
+          style={{ left: panelLeft, top: panelTop }}
+        >
+          <div className="mb-3 flex items-start justify-between gap-3">
+            <p className="text-base font-bold leading-none tracking-[-0.03em]">{t("paperTitle")}</p>
+            <button
+              type="button"
+              aria-label={t("closePaperSettings")}
+              onClick={() => setPanel(null)}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#5f6875] transition hover:bg-black/5"
+            >
+              <X size={17} />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label={t("paperTitle")}>
+            {PAPER_TYPES.map(({ key, labelKey }) => {
+              const preview = { ...paper, type: key, color: draftPaperColor, accentColor: draftAccentColor };
+              const selected = (paper.type === "color" ? "plain" : paper.type) === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => void onPaperChange(preview)}
+                  className={`rounded-2xl border p-1.5 text-left transition ${
+                    selected
+                      ? "border-[#14171d] bg-white shadow-sm"
+                      : "border-black/10 bg-white/55 hover:bg-white"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`diary-paper ${paperClassName(preview)} relative block h-14 overflow-hidden rounded-[3px]`}
+                    style={paperStyleVars({ ...preview, color: draftPaperColor, accentColor: draftAccentColor }) as CSSProperties}
+                  />
+                  <span className="mt-1.5 block px-0.5 text-xs font-bold tracking-[-0.02em]">
+                    {t(labelKey)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {paper.type === "pattern" && (
+            <div className="mt-3 grid grid-cols-4 gap-1.5" role="group" aria-label={t("paperPattern")}>
+              {PAPER_PATTERNS.map(({ key, labelKey }) => {
+                const preview = { ...paper, pattern: key, color: draftPaperColor, accentColor: draftAccentColor };
+                const selected = paper.pattern === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => void onPaperChange(preview)}
+                    className={`rounded-xl border p-1 transition ${
+                      selected ? "border-[#14171d] bg-white" : "border-black/10 bg-white/55"
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`${paperClassName(preview)} block h-9 rounded-[3px] border border-black/5`}
+                      style={paperStyleVars({ ...preview, color: draftPaperColor, accentColor: draftAccentColor }) as CSSProperties}
+                    />
+                    <span className="mt-1 block text-center text-[10px] font-bold leading-none">
+                      {t(labelKey)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {renderPaperColorControls("base")}
+          {paper.type === "pattern" && renderPaperColorControls("accent")}
+        </div>
+      )}
+
+      {panel === "backdrop" && (
+        <div
+          role="dialog"
+          aria-label={t("backdropSettings")}
+          className="fixed z-[46] max-h-[calc(100dvh-24px)] w-[272px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-[24px] border border-black/10 bg-[#fbfcfe]/95 p-4 shadow-[0_18px_44px_rgba(15,23,42,0.22)] backdrop-blur-xl"
+          style={{ left: panelLeft, top: panelTop }}
+        >
+          <div className="mb-3 flex items-start justify-between gap-3">
+            <div>
+              <p className="text-base font-bold leading-none tracking-[-0.03em]">{t("backdropTitle")}</p>
+              <p className="mt-1 text-xs text-[var(--dim)]">{t("backdropSubtitle")}</p>
+            </div>
+            <button
+              type="button"
+              aria-label={t("closeBackdropSettings")}
+              onClick={() => setPanel(null)}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#5f6875] transition hover:bg-black/5"
+            >
+              <X size={17} />
+            </button>
+          </div>
+
+          <label className="flex items-center gap-2 rounded-2xl border border-black/5 bg-white/70 p-2">
+            <input
+              aria-label={t("customBackdropColor")}
+              type="color"
+              value={draftColor}
+              onChange={(e) => {
+                setDraftColor(e.target.value);
+                onPreviewBackgroundColor(e.target.value);
+                scheduleColorSave(e.target.value);
+              }}
+              onBlur={flushColorSave}
+              className="h-9 w-11 shrink-0 cursor-pointer rounded-full border border-black/10 bg-transparent p-0.5"
+            />
+            <span className="text-xs uppercase tracking-wide text-[#5f6875]">{draftColor}</span>
+            <span className="ml-auto text-xs text-[var(--dim)]">{t("custom")}</span>
+          </label>
+
+          <input
+            ref={fileRef}
+            aria-label={t("backdropImageFile")}
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void onUploadBackground(file);
+            }}
+          />
+          <button
+            type="button"
+            disabled={backgroundSaving}
+            onClick={() => fileRef.current?.click()}
+            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-full bg-[#14171d] px-4 py-2.5 font-hand text-lg text-white disabled:opacity-50"
+          >
+            <ImagePlus size={18} />
+            {backgroundSaving ? t("uploading") : t("uploadBackdropImage")}
+          </button>
+
+          {background.imageUrl && (
+            <div className="mt-3 flex items-center gap-2">
+              <img
+                src={background.imageUrl}
+                alt={t("currentBackdropImage")}
+                className="h-10 w-14 shrink-0 rounded-lg border border-black/10 object-cover"
+              />
+              <span className="text-xs text-[var(--dim)]">{t("currentBackdropImage")}</span>
+              <button
+                type="button"
+                disabled={backgroundSaving}
+                onClick={() => void onClearBackgroundImage()}
+                className="ml-auto shrink-0 rounded-full bg-[#f6d9e8] px-3 py-1.5 font-hand text-base disabled:opacity-50"
+              >
+                {t("remove")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
