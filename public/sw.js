@@ -1,5 +1,5 @@
 // App-shell cache for home-screen use. Bump VERSION on each release.
-const VERSION = "not-a-diary-v1";
+const VERSION = "not-a-diary-v8";
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(["./", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png"])).then(() => self.skipWaiting()));
 });

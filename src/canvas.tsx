@@ -73,7 +73,10 @@ export function DoodleCanvas({
   };
 
   return (
-    <div ref={wrapRef} className={className ?? "absolute inset-0"}>
+    // Wrapper must never eat touches: when not editable (e.g. Move photo
+    // mode) the photo underneath has to receive the drag. Only the canvas
+    // itself takes pointer events, and only while editable.
+    <div ref={wrapRef} className={className ?? "absolute inset-0"} style={{ pointerEvents: "none" }}>
       <canvas
         ref={canvasRef}
         aria-label={t("doodleCanvas")}

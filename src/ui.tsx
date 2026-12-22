@@ -301,6 +301,9 @@ export function AdjustablePhoto({
   const boxRef = useRef<HTMLDivElement>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<{ dist: number; zoom: number } | null>(null);
+  // Latest adjust, so rapid pointermove events never use a stale closure.
+  const adjustRef = useRef(adjust);
+  adjustRef.current = adjust;
   const clamp = (a: PhotoAdjust): PhotoAdjust => ({
     zoom: Math.max(0.4, Math.min(3, a.zoom)),
     x: Math.max(-0.8, Math.min(0.8, a.x)),
@@ -309,14 +312,15 @@ export function AdjustablePhoto({
   return (
     <div
       ref={boxRef}
-      className="relative w-full overflow-hidden bg-white"
+      className={`relative w-full overflow-hidden bg-white ${active ? "outline-2 -outline-offset-2 outline-[#14171d]/60" : ""}`}
       style={{ aspectRatio, touchAction: active ? "none" : undefined, cursor: active ? "grab" : undefined }}
       onPointerDown={active ? (e) => {
+        e.preventDefault();
         (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (pointers.current.size === 2) {
           const [a, b] = [...pointers.current.values()];
-          gesture.current = { dist: Math.hypot(a!.x - b!.x, a!.y - b!.y), zoom: adjust.zoom };
+          gesture.current = { dist: Math.hypot(a!.x - b!.x, a!.y - b!.y), zoom: adjustRef.current.zoom };
         }
       } : undefined}
       onPointerMove={active ? (e) => {
@@ -328,9 +332,9 @@ export function AdjustablePhoto({
         if (pointers.current.size === 2 && gesture.current) {
           const [a, b] = [...pointers.current.values()];
           const dist = Math.hypot(a!.x - b!.x, a!.y - b!.y);
-          if (gesture.current.dist > 0) onChange(clamp({ ...adjust, zoom: gesture.current.zoom * (dist / gesture.current.dist) }));
+          if (gesture.current.dist > 0) onChange(clamp({ ...adjustRef.current, zoom: gesture.current.zoom * (dist / gesture.current.dist) }));
         } else if (pointers.current.size === 1) {
-          onChange(clamp({ ...adjust, x: adjust.x + (e.clientX - prev.x) / rect.width, y: adjust.y + (e.clientY - prev.y) / rect.height }));
+          onChange(clamp({ ...adjustRef.current, x: adjustRef.current.x + (e.clientX - prev.x) / rect.width, y: adjustRef.current.y + (e.clientY - prev.y) / rect.height }));
         }
       } : undefined}
       onPointerUp={active ? (e) => { pointers.current.delete(e.pointerId); if (pointers.current.size < 2) gesture.current = null; } : undefined}
@@ -338,7 +342,7 @@ export function AdjustablePhoto({
     >
       <img
         src={src} alt={alt} draggable={false}
-        className="absolute inset-0 h-full w-full object-cover"
+        className="pointer-events-none absolute inset-0 h-full w-full select-none object-cover"
         style={{ filter: filterCss, transform: `translate(${adjust.x * 100}%, ${adjust.y * 100}%) scale(${adjust.zoom})` }}
       />
     </div>
