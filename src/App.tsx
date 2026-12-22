@@ -91,6 +91,26 @@ export function App() {
   const [date, setDate] = useState(todayKey());
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<number | undefined>(undefined);
+  // Hide the transparent bottom tab bar whenever any modal, sheet, drawer,
+  // editor, or settings panel is open, so its icons never overlap the
+  // overlay's buttons on phones. All overlays expose role="dialog"
+  // (the sticker drawer stays mounted but aria-hidden while closed).
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  useEffect(() => {
+    const check = () =>
+      setOverlayOpen(
+        document.querySelector('[role="dialog"]:not([aria-hidden="true"])') !== null,
+      );
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["aria-hidden"],
+    });
+    return () => observer.disconnect();
+  }, []);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -405,7 +425,8 @@ export function App() {
 
       <nav
         aria-label={t("navLabel")}
-        className="fixed inset-x-0 bottom-0 z-40 bg-transparent pb-safe"
+        aria-hidden={overlayOpen}
+        className={`fixed inset-x-0 bottom-0 z-40 bg-transparent pb-safe ${overlayOpen ? "hidden" : ""}`}
       >
         <div className="mx-auto flex max-w-2xl items-center justify-center gap-1 px-2 py-2">
           {TABS.filter((item) => item.key !== "idea" || state?.isOwner).map(
