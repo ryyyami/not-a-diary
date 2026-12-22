@@ -9,6 +9,10 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlignCenter,
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowUp,
+  ArrowUpToLine,
   AlignLeft,
   AlignRight,
   BookHeart,
@@ -1092,6 +1096,53 @@ function DiaryEditor({
     markDirty();
   };
 
+  // Layer order is array order (later = on top), in the editor and export.
+  const reorder = <T,>(list: T[], index: number, move: "front" | "forward" | "backward" | "back"): T[] => {
+    if (index < 0 || index >= list.length) return list;
+    const next = [...list];
+    const [entry] = next.splice(index, 1);
+    if (entry === undefined) return list;
+    const target =
+      move === "front" ? next.length
+      : move === "back" ? 0
+      : move === "forward" ? Math.min(next.length, index + 1)
+      : Math.max(0, index - 1);
+    next.splice(target, 0, entry);
+    return next;
+  };
+  const reorderItem = (uid: string, move: "front" | "forward" | "backward" | "back") => {
+    setItems((prev) => reorder(prev, prev.findIndex((i) => i.uid === uid), move));
+    markDirty();
+  };
+  const reorderStroke = (move: "front" | "forward" | "backward" | "back") => {
+    if (selectedStrokeIndex === null) return;
+    const next = reorder(doodle, selectedStrokeIndex, move);
+    setDoodle(next);
+    setSelectedStrokeIndex(next.indexOf(doodle[selectedStrokeIndex]!));
+    markDirty();
+  };
+  const layerButtons = (onMove: (move: "front" | "forward" | "backward" | "back") => void) => (
+    <span className="flex items-center gap-1">
+      {([
+        ["front", ArrowUpToLine, t("bringToFront")],
+        ["forward", ArrowUp, t("bringForward")],
+        ["backward", ArrowDown, t("sendBackward")],
+        ["back", ArrowDownToLine, t("sendToBack")],
+      ] as const).map(([move, Icon, label]) => (
+        <button
+          key={move}
+          type="button"
+          aria-label={label}
+          title={label}
+          onClick={() => onMove(move)}
+          className="flex h-9 w-9 items-center justify-center rounded-full bg-[#e2e9f2] text-[#14171d]"
+        >
+          <Icon size={16} />
+        </button>
+      ))}
+    </span>
+  );
+
   const removeStroke = (index: number) => {
     setDoodle((prev) => prev.filter((_, i) => i !== index));
     setSelectedStrokeIndex(null);
@@ -1774,19 +1825,7 @@ function DiaryEditor({
                   />
                 </>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setItems((prev) => {
-                    const rest = prev.filter((i) => i.uid !== selected.uid);
-                    return [...rest, selected];
-                  });
-                  markDirty();
-                }}
-                className="rounded-full bg-[#e2e9f2] px-3 py-1.5 font-hand text-base"
-              >
-                {t("bringToFront")}
-              </button>
+              {layerButtons((move) => reorderItem(selected.uid, move))}
               <button
                 type="button"
                 onClick={() => removeItem(selected.uid)}
@@ -1798,20 +1837,7 @@ function DiaryEditor({
           ) : mode === "select" && selectedStroke && selectedStrokeIndex !== null ? (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-black/5 bg-white/75 px-3 py-2 shadow-sm backdrop-blur">
               <span className="text-sm font-semibold">{t("drawingStroke")}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setDoodle((prev) => {
-                    const rest = prev.filter((_, i) => i !== selectedStrokeIndex);
-                    return [...rest, selectedStroke];
-                  });
-                  setSelectedStrokeIndex(doodle.length - 1);
-                  markDirty();
-                }}
-                className="rounded-full bg-[#e2e9f2] px-3 py-1.5 font-hand text-base"
-              >
-                {t("bringToFront")}
-              </button>
+              {layerButtons(reorderStroke)}
               <button
                 type="button"
                 onClick={() => removeStroke(selectedStrokeIndex)}
