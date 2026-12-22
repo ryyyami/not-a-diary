@@ -1,0 +1,6 @@
+node_modules
+dist
+_orig
+*.muse-github-snapshot-sync.json
+src/assets/*.webp
+public/icons/*.png
