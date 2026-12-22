@@ -40,7 +40,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { api } from "./api";
+import { api, setEditorDirty, startAutoSync, SYNCED_EVENT } from "./api";
 import {
   IdeaTab,
   PhotoImportEditor,
@@ -126,6 +126,22 @@ export function App() {
       window.removeEventListener("storage", sync);
     };
   }, []);
+  // Server changes from another device: pull periodically / on return to
+  // the foreground, then refresh every screen (diary editor remounts via
+  // syncEpoch so paper/content state picks up the downloaded copy).
+  const [syncEpoch, setSyncEpoch] = useState(0);
+  useEffect(() => {
+    const stop = startAutoSync();
+    const onSynced = () => {
+      setSyncEpoch((n) => n + 1);
+      void queryClient.invalidateQueries();
+    };
+    window.addEventListener(SYNCED_EVENT, onSynced);
+    return () => {
+      stop();
+      window.removeEventListener(SYNCED_EVENT, onSynced);
+    };
+  }, [queryClient]);
   const [date, setDate] = useState(todayKey());
   // Which page of the selected date is open ("1" = the original page).
   const [pageId, setPageId] = useState("1");
@@ -466,6 +482,7 @@ export function App() {
             {tab === "diary" && (
               <DiaryTab
                 state={state}
+                syncEpoch={syncEpoch}
                 date={date}
                 pageId={pageId}
                 setDate={changeDate}
@@ -591,6 +608,7 @@ function BinderRings() {
 
 function DiaryTab({
   state,
+  syncEpoch,
   date,
   pageId,
   setDate,
@@ -603,6 +621,7 @@ function DiaryTab({
   ...backgroundControls
 }: {
   state: State;
+  syncEpoch: number;
   date: string;
   pageId: string;
   setDate: (d: string) => void;
@@ -665,7 +684,7 @@ function DiaryTab({
         </p>
       ) : (
         <DiaryEditor
-          key={`${date}-${pageId}`}
+          key={`${date}-${pageId}-${syncEpoch}`}
           state={state}
           date={date}
           pageId={pageId}
@@ -945,6 +964,11 @@ function DiaryEditor({
       }
     }
   };
+  // Tell auto-sync not to apply a server download over unsaved edits.
+  useEffect(() => {
+    setEditorDirty(dirty);
+    return () => setEditorDirty(false);
+  }, [dirty]);
   useEffect(() => {
     if (mode !== "select") setSelectedStrokeIndex(null);
     if (mode === "doodle") {

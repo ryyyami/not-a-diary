@@ -31,6 +31,14 @@ const emptyDb = (): Db => ({
 
 let cache: Db | null = null;
 let writeChain: Promise<unknown> = Promise.resolve();
+// Sync bookkeeping: localDirty = saved locally but not yet pushed;
+// suppressPush = writing a server download back to IndexedDB (not an edit).
+let localDirty = false;
+let saveRevision = 0;
+let suppressPush = false;
+let editorDirty = false;
+export function setEditorDirty(dirty: boolean): void { editorDirty = dirty; }
+export const SYNCED_EVENT = "not-a-diary-synced";
 function idb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open("not-a-diary", 1);
@@ -64,6 +72,10 @@ async function save(): Promise<void> {
     });
   });
   await writeChain;
+  if (session.signedIn && !suppressPush) {
+    localDirty = true;
+    saveRevision += 1;
+  }
   schedulePush();
 }
 
@@ -83,7 +95,7 @@ function personalSnapshot(db: Db): Record<string, unknown> {
 }
 
 function schedulePush(): void {
-  if (!session.signedIn) return;
+  if (!session.signedIn || suppressPush) return;
   if (pushTimer) clearTimeout(pushTimer);
   pushTimer = setTimeout(() => { void pushToServer(); }, 1500);
 }
@@ -92,6 +104,7 @@ export async function pushToServer(force = false): Promise<"ok" | "conflict" | "
   if (!session.signedIn || !cache) return "skipped";
   if (pushInFlight) { pushQueued = true; return "skipped"; }
   pushInFlight = true;
+  const revisionAtPush = saveRevision;
   try {
     const result = await rpc<{ ok: boolean; conflict?: boolean; updatedAt: string }>("save_my_data", {
       p_token: session.token,
@@ -101,6 +114,7 @@ export async function pushToServer(force = false): Promise<"ok" | "conflict" | "
     });
     if (result.ok) {
       session.saveSyncedAt(result.updatedAt);
+      if (saveRevision === revisionAtPush) localDirty = false;
       return "ok";
     }
     // Another device saved first. Keep local edits; UI offers overwrite/download.
@@ -129,7 +143,8 @@ export async function syncAfterSignIn(): Promise<"uploaded" | "downloaded" | "sk
     const remoteEmpty = !remote.data || Object.keys(remote.data).length === 0;
     const localHasData =
       db.polaroids.length > 0 || db.stickers.length > 0 || (db.stamps?.length ?? 0) > 0 ||
-      db.ideas.length > 0 || Object.keys(db.diary).length > 0;
+      db.ideas.length > 0 || Object.keys(db.diary).length > 0 ||
+      Object.keys(db.papers ?? {}).length > 0;
     if (remoteEmpty) {
       if (!localHasData) { session.saveSyncedAt(remote.updatedAt); return "skipped"; }
       const pushed = await pushToServer(true);
@@ -137,7 +152,9 @@ export async function syncAfterSignIn(): Promise<"uploaded" | "downloaded" | "sk
     }
     cache = { ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups };
     session.saveSyncedAt(remote.updatedAt);
-    await save();
+    suppressPush = true;
+    try { await save(); } finally { suppressPush = false; }
+    localDirty = false;
     return "downloaded";
   } catch {
     return "error";
@@ -152,9 +169,69 @@ export async function resolveSyncConflict(mode: "overwrite" | "download"): Promi
     const remote = await rpc<{ data: Record<string, unknown>; updatedAt: string }>("get_my_data", { p_token: session.token });
     cache = { ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups };
     session.saveSyncedAt(remote.updatedAt);
-    await save();
+    suppressPush = true;
+    try { await save(); } finally { suppressPush = false; }
+    localDirty = false;
     return true;
   } catch { return false; }
+}
+
+// Pull server changes made on another device while staying signed in.
+// Applies only when there is nothing unsaved locally; if both sides
+// changed, the existing conflict UI (Keep mine / Use theirs) decides.
+let pullInFlight = false;
+export async function pullFromServer(): Promise<"updated" | "unchanged" | "busy" | "conflict" | "skipped" | "error"> {
+  if (!session.signedIn || pullInFlight || pushInFlight) return "skipped";
+  if (!session.syncedAt) return "skipped"; // sign-in flow establishes the baseline
+  pullInFlight = true;
+  try {
+    const db = await load();
+    const remote = await rpc<{ data: Record<string, unknown>; updatedAt: string }>("get_my_data", {
+      p_token: session.token,
+    });
+    if (!remote.updatedAt || remote.updatedAt === session.syncedAt) return "unchanged";
+    if (!remote.data || Object.keys(remote.data).length === 0) return "unchanged";
+    if (editorDirty) return "busy"; // retry on the next tick, never clobber typing
+    if (localDirty || pushTimer) {
+      try { window.dispatchEvent(new Event("not-a-diary-sync-conflict")); } catch { /* ignore */ }
+      return "conflict";
+    }
+    cache = { ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups };
+    session.saveSyncedAt(remote.updatedAt);
+    suppressPush = true;
+    try { await save(); } finally { suppressPush = false; }
+    localDirty = false;
+    try { window.dispatchEvent(new Event(SYNCED_EVENT)); } catch { /* ignore */ }
+    return "updated";
+  } catch {
+    return "error"; // offline etc. — next tick retries
+  } finally {
+    pullInFlight = false;
+  }
+}
+
+// Poll + pull when the app comes back to the foreground, so edits from
+// another device (diary content, paper type/color/pattern, everything in
+// the personal snapshot) appear without logging out and back in.
+let autoSyncStarted = false;
+export function startAutoSync(): () => void {
+  if (autoSyncStarted || typeof window === "undefined") return () => undefined;
+  autoSyncStarted = true;
+  const pull = () => { void pullFromServer(); };
+  const initial = window.setTimeout(pull, 800);
+  const interval = window.setInterval(pull, 25000);
+  const onVisible = () => { if (document.visibilityState === "visible") pull(); };
+  window.addEventListener("focus", pull);
+  window.addEventListener("online", pull);
+  document.addEventListener("visibilitychange", onVisible);
+  return () => {
+    autoSyncStarted = false;
+    window.clearTimeout(initial);
+    window.clearInterval(interval);
+    window.removeEventListener("focus", pull);
+    window.removeEventListener("online", pull);
+    document.removeEventListener("visibilitychange", onVisible);
+  };
 }
 
 export { serverEnabled };
