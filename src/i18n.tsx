@@ -223,6 +223,8 @@ const en = {
   stickerDrawerEmpty: "empty.",
   unnamedSticker: "Unnamed sticker",
   circleColor: "Circle",
+  shapeCircle: "Circle shape",
+  shapeStar: "Star shape",
   numberColor: "Number",
   numberSticker: "Number {n} sticker",
   letterColor: "Letter",

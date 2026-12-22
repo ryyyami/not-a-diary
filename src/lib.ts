@@ -605,20 +605,32 @@ async function loadForCanvas(url: string): Promise<HTMLImageElement | null> {
 
 /**
  * Basic stickers (number circles and masking tape) are drawn from their
- * name — `num:<digit>:<circle>:<number>`, `alpha:<letter>:<circle>:<letter-color>`, or `tape:<kind>` — instead of
+ * name — `num:<digit>:<circle>:<number>[:star]`, `alpha:<letter>:<circle>:<letter-color>[:star]`, or `tape:<kind>` — instead of
  * relying on the stored PNG, so they always render as real sticker
  * elements even if the image blob is missing or stale.
  */
+export type BasicStickerShape = "circle" | "star";
+
+/** CSS clip-path for the five-point star basic-sticker shape. */
+export const STAR_CLIP_PATH =
+  "polygon(50% 0%, 61.8% 34.5%, 98% 34.5%, 68.8% 56.5%, 79.4% 91%, 50% 70.5%, 20.6% 91%, 31.2% 56.5%, 2% 34.5%, 38.2% 34.5%)";
+
 export interface NumberStickerSpec {
   digit: string;
   circleColor: string;
   numberColor: string;
+  shape: BasicStickerShape;
 }
 
 export function parseNumberSticker(name: string): NumberStickerSpec | null {
-  const match = /^(?:num|alpha):([a-z0-9]):(#[0-9a-fA-F]{6}):(#[0-9a-fA-F]{6})$/.exec(name);
+  const match = /^(?:num|alpha):([a-z0-9]):(#[0-9a-fA-F]{6}):(#[0-9a-fA-F]{6})(:star)?$/.exec(name);
   if (!match) return null;
-  return { digit: match[1] ?? "", circleColor: match[2] ?? "", numberColor: match[3] ?? "" };
+  return {
+    digit: match[1] ?? "",
+    circleColor: match[2] ?? "",
+    numberColor: match[3] ?? "",
+    shape: match[4] ? "star" : "circle",
+  };
 }
 
 export function parseTapeSticker(name: string): TapeKind | null {
@@ -641,13 +653,31 @@ export function drawNumberSticker(
   const diameter = Math.min(w, h);
   ctx.fillStyle = spec.circleColor;
   ctx.beginPath();
-  ctx.arc(0, 0, (diameter / 2) * 0.967, 0, Math.PI * 2);
+  if (spec.shape === "star") {
+    // Same proportions as STAR_CLIP_PATH, centered on the origin.
+    const points: Array<[number, number]> = [
+      [0.5, 0], [0.618, 0.345], [0.98, 0.345], [0.688, 0.565], [0.794, 0.91],
+      [0.5, 0.705], [0.206, 0.91], [0.312, 0.565], [0.02, 0.345], [0.382, 0.345],
+    ];
+    points.forEach(([x, y], i) => {
+      const px = (x - 0.5) * diameter;
+      const py = (y - 0.5) * diameter;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+  } else {
+    ctx.arc(0, 0, (diameter / 2) * 0.967, 0, Math.PI * 2);
+  }
   ctx.fill();
   ctx.fillStyle = spec.numberColor;
-  ctx.font = `${diameter * 0.52}px "Special Elite", "Courier New", monospace`;
+  // The star's inner body is narrower than a circle, so the glyph shrinks
+  // a little and sits slightly above center where the star is widest.
+  const star = spec.shape === "star";
+  ctx.font = `${diameter * (star ? 0.4 : 0.52)}px "Special Elite", "Courier New", monospace`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(spec.digit, 0, diameter * 0.017);
+  ctx.fillText(spec.digit, 0, diameter * (star ? 0.03 : 0.017));
 }
 
 export const TAPE_KINDS = ["dots", "mint-stripes", "yellow", "pink-diagonal", "red-grid"] as const;

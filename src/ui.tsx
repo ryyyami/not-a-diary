@@ -3,6 +3,7 @@ import { Brush, Eraser, Move, Palette, Paperclip, PenLine, Sparkles, Spline, Tra
 import {
   PEN_COLORS,
   POLAROID_SIZES,
+  STAR_CLIP_PATH,
   STAMP,
   drawTape,
   parseNumberSticker,
@@ -38,11 +39,16 @@ export function BasicSticker({ name, className }: { name: string; className?: st
         style={{ containerType: "size" } as CSSProperties}
       >
         <span
-          className="absolute inset-0 m-auto flex aspect-square max-h-full max-w-full items-center justify-center rounded-full font-typewriter leading-none"
+          className={`absolute inset-0 m-auto flex aspect-square max-h-full max-w-full items-center justify-center font-typewriter leading-none ${
+            number.shape === "star" ? "" : "rounded-full"
+          }`}
           style={{
             backgroundColor: number.circleColor,
             color: number.numberColor,
-            fontSize: "min(52cqw, 52cqh)",
+            fontSize:
+              number.shape === "star" ? "min(40cqw, 40cqh)" : "min(52cqw, 52cqh)",
+            clipPath: number.shape === "star" ? STAR_CLIP_PATH : undefined,
+            paddingBottom: number.shape === "star" ? "6%" : undefined,
           }}
         >
           {number.digit}

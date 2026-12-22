@@ -10,6 +10,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   BookHeart,
   Camera,
+  Circle,
   ExternalLink,
   Folder,
   GripVertical,
@@ -21,6 +22,7 @@ import {
   Scissors,
   Share2,
   Sparkles,
+  Star,
   Tag,
   Trash2,
   X,
@@ -29,11 +31,13 @@ import { api } from "./api";
 import { CutoutEditor, DoodleCanvas } from "./canvas";
 import {
   POLAROID_FILTER_CSS,
+  STAR_CLIP_PATH,
   POLAROID_SIZES,
   STAMP,
   TAPE_KINDS,
   applyPolaroidFilter,
   DEFAULT_PHOTO_ADJUST,
+  drawNumberSticker,
   drawTape,
   isBasicSticker,
   prepareImage,
@@ -47,6 +51,7 @@ import {
   type PolaroidSize,
   type PreparedImage,
   type State,
+  type BasicStickerShape,
   type BrushKind,
   type Stroke,
   type TapeKind,
@@ -1157,6 +1162,45 @@ export function StickerDrawer({
     storedColor("alpha-sticker-letter", "#4a4440"),
   );
   const [placing, setPlacing] = useState(false);
+  const storedShape = (key: string): BasicStickerShape =>
+    window.localStorage.getItem(key) === "star" ? "star" : "circle";
+  const [numberShape, setNumberShape] = useState<BasicStickerShape>(() =>
+    storedShape("number-sticker-shape"),
+  );
+  const [alphaShape, setAlphaShape] = useState<BasicStickerShape>(() =>
+    storedShape("alpha-sticker-shape"),
+  );
+  const shapeToggle = (
+    value: BasicStickerShape,
+    set: (v: BasicStickerShape) => void,
+    storageKey: string,
+  ) => (
+    <div className="flex shrink-0 items-center gap-0.5 rounded-full bg-black/[0.06] p-0.5">
+      {(
+        [
+          { shape: "circle", label: t("shapeCircle"), Icon: Circle },
+          { shape: "star", label: t("shapeStar"), Icon: Star },
+        ] as const
+      ).map(({ shape, label, Icon }) => (
+        <button
+          key={shape}
+          type="button"
+          aria-label={label}
+          aria-pressed={value === shape}
+          title={label}
+          onClick={() => {
+            set(shape);
+            window.localStorage.setItem(storageKey, shape);
+          }}
+          className={`flex h-7 w-7 items-center justify-center rounded-full transition ${
+            value === shape ? "bg-white text-[#14171d] shadow-sm" : "text-[#5f6875]"
+          }`}
+        >
+          <Icon size={15} fill={value === shape ? "currentColor" : "none"} />
+        </button>
+      ))}
+    </div>
+  );
 
   // Basic stickers live in the library under a descriptive name; find
   // the saved one (recreating it if it was deleted) and paste it.
@@ -1204,18 +1248,18 @@ export function StickerDrawer({
 
   const placeNumberSticker = (n: number) =>
     placeBasicSticker(
-      `num:${n}:${circleColor}:${numberColor}`,
+      `num:${n}:${circleColor}:${numberColor}${numberShape === "star" ? ":star" : ""}`,
       1,
       (ctx, width, height) => {
-        ctx.fillStyle = circleColor;
-        ctx.beginPath();
-        ctx.arc(width / 2, height / 2, width / 2 - 8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = numberColor;
-        ctx.font = `${Math.round(height * 0.52)}px "Special Elite", "Courier New", monospace`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(String(n), width / 2, height / 2 + 8);
+        ctx.save();
+        ctx.translate(width / 2, height / 2);
+        drawNumberSticker(ctx, width - 16, height - 16, {
+          digit: String(n),
+          circleColor,
+          numberColor,
+          shape: numberShape,
+        });
+        ctx.restore();
       },
       480,
       480,
@@ -1223,18 +1267,18 @@ export function StickerDrawer({
 
   const placeLetterSticker = (letter: string) =>
     placeBasicSticker(
-      `alpha:${letter}:${alphaCircleColor}:${letterColor}`,
+      `alpha:${letter}:${alphaCircleColor}:${letterColor}${alphaShape === "star" ? ":star" : ""}`,
       1,
       (ctx, width, height) => {
-        ctx.fillStyle = alphaCircleColor;
-        ctx.beginPath();
-        ctx.arc(width / 2, height / 2, width / 2 - 8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = letterColor;
-        ctx.font = `${Math.round(height * 0.52)}px "Special Elite", "Courier New", monospace`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(letter, width / 2, height / 2 + 8);
+        ctx.save();
+        ctx.translate(width / 2, height / 2);
+        drawNumberSticker(ctx, width - 16, height - 16, {
+          digit: letter,
+          circleColor: alphaCircleColor,
+          numberColor: letterColor,
+          shape: alphaShape,
+        });
+        ctx.restore();
       },
       480,
       480,
@@ -1428,6 +1472,7 @@ export function StickerDrawer({
               <section aria-label={t("basicStickers")}>
                 <div className="mb-2 flex items-center gap-3">
                   <p className="text-sm font-bold tracking-[-0.02em]">{t("basicStickers")}</p>
+                  {shapeToggle(numberShape, setNumberShape, "number-sticker-shape")}
                   <div className="ml-auto flex items-center gap-3">
                     {(
                       [
@@ -1478,14 +1523,24 @@ export function StickerDrawer({
                       aria-label={t("numberSticker", { n })}
                       disabled={placing}
                       onClick={() => void placeNumberSticker(n)}
-                      className="flex aspect-square items-center justify-center rounded-full font-typewriter text-lg shadow-[0_3px_8px_rgba(15,23,42,0.16)] transition hover:-translate-y-0.5 disabled:opacity-60"
-                      style={{ backgroundColor: circleColor, color: numberColor }}
+                      className={`flex aspect-square items-center justify-center font-typewriter text-lg transition hover:-translate-y-0.5 disabled:opacity-60 ${
+                        numberShape === "star"
+                          ? "pb-[6%]"
+                          : "rounded-full shadow-[0_3px_8px_rgba(15,23,42,0.16)]"
+                      }`}
+                      style={{
+                        backgroundColor: circleColor,
+                        color: numberColor,
+                        clipPath: numberShape === "star" ? STAR_CLIP_PATH : undefined,
+                      }}
                     >
                       {n}
                     </button>
                   ))}
                 </div>
-                <div className="mb-2 mt-4 flex items-center justify-end gap-3">
+                <div className="mb-2 mt-4 flex items-center gap-3">
+                  {shapeToggle(alphaShape, setAlphaShape, "alpha-sticker-shape")}
+                  <div className="ml-auto flex items-center gap-3">
                   {(
                     [
                       {
@@ -1525,6 +1580,7 @@ export function StickerDrawer({
                       </span>
                     </label>
                   ))}
+                  </div>
                 </div>
                 <div className="grid grid-cols-5 gap-2 sm:grid-cols-10">
                   {"abcdefghijklmnopqrstuvwxyz".split("").map((letter) => (
@@ -1534,8 +1590,16 @@ export function StickerDrawer({
                       aria-label={t("letterSticker", { n: letter })}
                       disabled={placing}
                       onClick={() => void placeLetterSticker(letter)}
-                      className="flex aspect-square items-center justify-center rounded-full font-typewriter text-lg shadow-[0_3px_8px_rgba(15,23,42,0.16)] transition hover:-translate-y-0.5 disabled:opacity-60"
-                      style={{ backgroundColor: alphaCircleColor, color: letterColor }}
+                      className={`flex aspect-square items-center justify-center font-typewriter text-lg transition hover:-translate-y-0.5 disabled:opacity-60 ${
+                        alphaShape === "star"
+                          ? "pb-[6%]"
+                          : "rounded-full shadow-[0_3px_8px_rgba(15,23,42,0.16)]"
+                      }`}
+                      style={{
+                        backgroundColor: alphaCircleColor,
+                        color: letterColor,
+                        clipPath: alphaShape === "star" ? STAR_CLIP_PATH : undefined,
+                      }}
                     >
                       {letter}
                     </button>
