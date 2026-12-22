@@ -112,6 +112,41 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
+  // While any overlay is open, freeze the page behind it: no background
+  // scroll and no pull/bounce of the whole page on phones. The sheet
+  // itself still scrolls internally (overscroll-contain there).
+  useEffect(() => {
+    if (!overlayOpen) return;
+    const scrollY = window.scrollY;
+    const body = document.body;
+    const prev = {
+      overflow: body.style.overflow,
+      position: body.style.position,
+      top: body.style.top,
+      left: body.style.left,
+      right: body.style.right,
+      width: body.style.width,
+      overscroll: body.style.overscrollBehavior,
+    };
+    body.style.overflow = "hidden";
+    body.style.position = "fixed";
+    body.style.top = `-${scrollY}px`;
+    body.style.left = "0";
+    body.style.right = "0";
+    body.style.width = "100%";
+    body.style.overscrollBehavior = "none";
+    return () => {
+      body.style.overflow = prev.overflow;
+      body.style.position = prev.position;
+      body.style.top = prev.top;
+      body.style.left = prev.left;
+      body.style.right = prev.right;
+      body.style.width = prev.width;
+      body.style.overscrollBehavior = prev.overscroll;
+      window.scrollTo(0, scrollY);
+    };
+  }, [overlayOpen]);
+
   const showNotice = (msg: string) => {
     setNotice(msg);
     window.clearTimeout(noticeTimer.current);
@@ -2420,7 +2455,7 @@ function DiaryFloatingMenu({
         <div
           role="dialog"
           aria-label={t("paperSettings")}
-          className="fixed z-[46] max-h-[calc(100dvh-24px)] w-[272px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-[24px] border border-black/10 bg-[#fbfcfe]/95 p-4 shadow-[0_18px_44px_rgba(15,23,42,0.22)] backdrop-blur-xl"
+          className="fixed z-[46] max-h-[calc(100dvh-24px)] w-[272px] max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain rounded-[24px] border border-black/10 bg-[#fbfcfe]/95 p-4 shadow-[0_18px_44px_rgba(15,23,42,0.22)] backdrop-blur-xl"
           style={{ left: panelLeft, top: panelTop }}
         >
           <div className="mb-3 flex items-start justify-between gap-3">
@@ -2502,7 +2537,7 @@ function DiaryFloatingMenu({
         <div
           role="dialog"
           aria-label={t("backdropSettings")}
-          className="fixed z-[46] max-h-[calc(100dvh-24px)] w-[272px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-[24px] border border-black/10 bg-[#fbfcfe]/95 p-4 shadow-[0_18px_44px_rgba(15,23,42,0.22)] backdrop-blur-xl"
+          className="fixed z-[46] max-h-[calc(100dvh-24px)] w-[272px] max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain rounded-[24px] border border-black/10 bg-[#fbfcfe]/95 p-4 shadow-[0_18px_44px_rgba(15,23,42,0.22)] backdrop-blur-xl"
           style={{ left: panelLeft, top: panelTop }}
         >
           <div className="mb-3 flex items-start justify-between gap-3">

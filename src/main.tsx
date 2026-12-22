@@ -20,7 +20,19 @@ createRoot(rootEl).render(
 );
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
+  // Check for a new version on every launch and reload once when it takes
+  // over, so the home-screen app never sits on a stale cached build.
+  const hadController = navigator.serviceWorker.controller !== null;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    window.location.reload();
+  });
   window.addEventListener("load", () => {
-    void navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`);
+    void navigator.serviceWorker
+      .register(`${import.meta.env.BASE_URL}sw.js`)
+      .then((reg) => reg.update())
+      .catch(() => {});
   });
 }

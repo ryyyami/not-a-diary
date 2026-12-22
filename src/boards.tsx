@@ -622,7 +622,7 @@ function PolaroidCreationEditor({
         />
       </div>
 
-      <div className="mt-3 grid grid-cols-2 items-start gap-2">
+      <div className="mt-3 grid w-full max-w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-start gap-2">
         <label className="flex min-w-0 flex-col gap-1">
           <input
             aria-label={t("caption")}
@@ -630,7 +630,7 @@ function PolaroidCreationEditor({
             {...FIELDS.updatePolaroid.caption}
             onChange={(e) => setCaption(e.target.value)}
             placeholder={t("captionPlaceholder")}
-            className="h-11 w-full min-w-0 rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
+            className="box-border h-11 w-full min-w-0 max-w-full appearance-none rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 text-left font-typewriter text-base outline-none focus:border-[var(--accent)]"
           />
         </label>
         <label className="flex min-w-0 flex-col gap-1">
@@ -639,7 +639,7 @@ function PolaroidCreationEditor({
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
-            className="h-11 w-full min-w-0 rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
+            className="box-border h-11 w-full min-w-0 max-w-full appearance-none rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 text-left font-typewriter text-base outline-none focus:border-[var(--accent)]"
           />
         </label>
       </div>
@@ -771,7 +771,7 @@ function PolaroidEditor({
           setStrokes={setDoodle}
         />
       </div>
-      <div className="mt-3 grid grid-cols-2 items-start gap-2">
+      <div className="mt-3 grid w-full max-w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-start gap-2">
         <label className="flex min-w-0 flex-col gap-1">
           <input
             aria-label={t("caption")}
@@ -779,7 +779,7 @@ function PolaroidEditor({
             {...FIELDS.updatePolaroid.caption}
             onChange={(e) => setCaption(e.target.value)}
             placeholder={t("captionPlaceholder")}
-            className="h-11 w-full min-w-0 rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
+            className="box-border h-11 w-full min-w-0 max-w-full appearance-none rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 text-left font-typewriter text-base outline-none focus:border-[var(--accent)]"
           />
         </label>
         <label className="flex min-w-0 flex-col gap-1">
@@ -788,7 +788,7 @@ function PolaroidEditor({
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
-            className="h-11 w-full min-w-0 rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 font-typewriter text-base outline-none focus:border-[var(--accent)]"
+            className="box-border h-11 w-full min-w-0 max-w-full appearance-none rounded-xl border-2 border-[var(--border)] bg-white px-3 py-2 text-left font-typewriter text-base outline-none focus:border-[var(--accent)]"
           />
         </label>
       </div>
@@ -1381,7 +1381,7 @@ export function StickerDrawer({
             </button>
           </div>
 
-          <div className="overflow-y-auto pb-safe pl-4 pr-[76px] lg:px-4">
+          <div className="overflow-y-auto overscroll-contain pb-safe pl-4 pr-[76px] lg:px-4">
             <div className="space-y-5 pb-24">
               <div
                 role="textbox"

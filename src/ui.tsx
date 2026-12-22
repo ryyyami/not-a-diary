@@ -417,31 +417,13 @@ export function PhotoAdjustControls({
   };
 
   return (
-    <div className="mt-3">
-      <div className="flex items-center gap-3">
-        <button
-          type="button" aria-pressed={active} onClick={onToggle}
-          className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-semibold shadow-sm ring-1 ring-black/10 ${active ? "bg-[#14171d] text-white" : "bg-white text-[#14171d]"}`}
-        >
-          <Move size={15} /> {t("movePhoto")}
-        </button>
-        <label className="flex min-w-0 flex-1 items-center gap-2 text-sm">
-          <span className="shrink-0 font-semibold">{t("photoZoom")}</span>
-          <input
-            aria-label={t("photoZoom")} type="range" min={0.4} max={3} step={0.01}
-            value={adjust.zoom}
-            onChange={(e) => onChange({ ...adjust, zoom: Number(e.target.value) })}
-            className="min-w-0 flex-1 accent-[#14171d]"
-          />
-        </label>
-      </div>
-      <div className="mt-3 flex items-center justify-center gap-4 rounded-3xl bg-white/70 px-4 py-3 shadow-sm ring-1 ring-black/10">
-        <div
+    <div className="mt-3 flex items-center gap-3 rounded-3xl bg-white/70 px-3 py-3 shadow-sm ring-1 ring-black/10">
+      <div
           ref={padRef}
           role="slider"
           aria-label={t("movePhoto")}
           aria-valuetext={`${Math.round(adjust.x * 100)}, ${Math.round(adjust.y * 100)}`}
-          className="relative h-28 w-28 shrink-0 touch-none rounded-full bg-[#e9edf3] shadow-inner ring-1 ring-black/15"
+          className="relative h-24 w-24 shrink-0 touch-none rounded-full bg-[#e9edf3] shadow-inner ring-1 ring-black/15"
           onPointerDown={(e) => {
             e.preventDefault();
             (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
@@ -463,10 +445,23 @@ export function PhotoAdjustControls({
           >
             <Move size={17} />
           </span>
-        </div>
-        <p className="min-w-0 text-sm font-semibold leading-snug text-[#14171d]/70">
-          {t("movePhoto")}
-        </p>
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col items-stretch gap-3">
+        <button
+          type="button" aria-pressed={active} onClick={onToggle}
+          className={`flex items-center justify-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-semibold shadow-sm ring-1 ring-black/10 ${active ? "bg-[#14171d] text-white" : "bg-white text-[#14171d]"}`}
+        >
+          <Move size={15} /> {t("movePhoto")}
+        </button>
+        <label className="flex min-w-0 items-center gap-2 text-sm">
+          <span className="shrink-0 font-semibold">{t("photoZoom")}</span>
+          <input
+            aria-label={t("photoZoom")} type="range" min={0.4} max={3} step={0.01}
+            value={adjust.zoom}
+            onChange={(e) => onChange({ ...adjust, zoom: Number(e.target.value) })}
+            className="min-w-0 flex-1 accent-[#14171d]"
+          />
+        </label>
       </div>
     </div>
   );
@@ -491,7 +486,7 @@ export function Modal({
       onClick={onClose}
     >
       <div
-        className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-[var(--bg)] p-4 pb-safe shadow-2xl sm:rounded-3xl sm:p-6"
+        className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto overscroll-contain rounded-t-3xl bg-[var(--bg)] p-4 pb-safe shadow-2xl sm:rounded-3xl sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-3 flex items-center justify-between">
