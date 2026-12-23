@@ -173,6 +173,7 @@ const en = {
   filterFade: "Fade",
   filterVivid: "Vivid",
   filterNoir: "Noir",
+  filterCinema: "Cinema",
   grain: "Grain",
   choosePolaroidPhotos: "Choose polaroid photos",
   blankPolaroidLabel: "Develop a photo on a blank {label} polaroid",

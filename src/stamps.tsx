@@ -45,6 +45,7 @@ const STAMP_FILTERS: { key: PolaroidFilter; labelKey: TranslationKey }[] = [
   { key: "fade", labelKey: "filterFade" },
   { key: "vivid", labelKey: "filterVivid" },
   { key: "noir", labelKey: "filterNoir" },
+  { key: "cinema", labelKey: "filterCinema" },
 ];
 
 /** Tiny deterministic placement differences, like stamps laid out by hand. */
