@@ -1837,7 +1837,7 @@ export function IdeaTab({
         res.aiStatus === "done"
           ? t("ideaAiDone")
           : res.aiStatus === "failed"
-            ? t("ideaAiFailedSaved")
+            ? `${t("ideaAiFailedSaved")} (${res.aiError ?? "?"})`
             : t("ideaSaved"),
       );
     },
@@ -2131,7 +2131,7 @@ function IdeaCard({
     onSuccess: async (res) => {
       await invalidate();
       showNotice(
-        res.aiStatus === "done" ? t("aiDone") : t("aiFailedRetry"),
+        res.aiStatus === "done" ? t("aiDone") : `${t("aiFailedRetry")} (${res.aiError ?? "?"})`,
       );
     },
     onError: (e) => showNotice(errMsg(e, lang, t)),
@@ -2234,7 +2234,7 @@ function IdeaCard({
           </div>
         )}
         {idea.aiStatus === "failed" && (
-          <p className="mt-2 text-sm text-[#e11d48]">{t("aiFailedCard")}</p>
+          <p className="mt-2 text-sm text-[#e11d48]">{t("aiFailedCard")}{idea.aiError ? ` (${idea.aiError})` : ""}</p>
         )}
         {idea.memo && !editing && (
           <details className="mt-2">

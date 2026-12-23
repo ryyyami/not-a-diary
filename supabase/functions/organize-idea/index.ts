@@ -46,27 +46,28 @@ async function sha256Hex(text: string): Promise<string> {
 
 // 토큰이 관리자 세션인지 서버에서 확인합니다. 테이블은 RLS로 잠겨 있어
 // service role 키로만 조회할 수 있습니다.
-async function requireAdmin(token: string): Promise<boolean> {
+async function requireAdmin(token: string): Promise<"ok" | "not_signed_in" | "not_admin" | "server_config"> {
   const url = Deno.env.get("SUPABASE_URL") ?? "";
   const key = serviceKey();
-  if (!url || !key || !token) return false;
+  if (!url || !key) return "server_config";
+  if (!token) return "not_signed_in";
   const headers = { apikey: key, Authorization: `Bearer ${key}` };
   const hash = await sha256Hex(token);
   const sessionRes = await fetch(
     `${url}/rest/v1/sessions?token_hash=eq.${hash}&expires_at=gt.${new Date().toISOString()}&select=user_id`,
     { headers },
   );
-  if (!sessionRes.ok) return false;
+  if (!sessionRes.ok) return "server_config";
   const sessions = await sessionRes.json().catch(() => []);
   const userId = sessions?.[0]?.user_id;
-  if (!userId) return false;
+  if (!userId) return "not_signed_in";
   const profileRes = await fetch(
     `${url}/rest/v1/profiles?id=eq.${userId}&select=is_admin`,
     { headers },
   );
-  if (!profileRes.ok) return false;
+  if (!profileRes.ok) return "server_config";
   const profiles = await profileRes.json().catch(() => []);
-  return profiles?.[0]?.is_admin === true;
+  return profiles?.[0]?.is_admin === true ? "ok" : "not_admin";
 }
 
 type ImageInput = { dataBase64: string; mimeType: string };
@@ -91,9 +92,8 @@ Deno.serve(async (req) => {
     return json({ error: "invalid_json" }, 400);
   }
 
-  if (!(await requireAdmin(String(body.token ?? "")))) {
-    return json({ error: "forbidden" }, 403);
-  }
+  const auth = await requireAdmin(String(body.token ?? ""));
+  if (auth !== "ok") return json({ error: auth }, auth === "server_config" ? 500 : 403);
 
   const memo = String(body.memo ?? "").slice(0, 8000);
   const images = (Array.isArray(body.images) ? body.images : [])
@@ -134,7 +134,10 @@ Deno.serve(async (req) => {
     },
   );
   if (!aiRes.ok) {
-    return json({ error: "ai_failed", status: aiRes.status }, 502);
+    const errText = await aiRes.text().catch(() => "");
+    let detail = "";
+    try { detail = String(JSON.parse(errText)?.error?.message ?? "").slice(0, 200); } catch { detail = errText.slice(0, 200); }
+    return json({ error: "gemini_failed", status: aiRes.status, detail }, 502);
   }
   const aiBody = await aiRes.json().catch(() => null);
   const text = aiBody?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text ?? "").join("") ?? "";

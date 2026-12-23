@@ -18,7 +18,7 @@ const DEFAULT_PAPER: Paper = { type: "grid", color: "#fbfcfe", accentColor: "#6d
 interface Db {
   seq: Record<string, number>;
   polaroids: any[]; stickers: any[]; stamps: any[];
-  ideas: { id:number; title:string; memo:string; source:"kakao"|"reels"|"other"; sourceUrl:string; sourceLabel:string; folderColor:string; imageUrls:string[]; summary:string; tags:string[]; palette:string[]; usePoint:string; aiStatus:"none"|"done"|"failed"; createdAt:string }[];
+  ideas: { id:number; title:string; memo:string; source:"kakao"|"reels"|"other"; sourceUrl:string; sourceLabel:string; folderColor:string; imageUrls:string[]; summary:string; tags:string[]; palette:string[]; usePoint:string; aiStatus:"none"|"done"|"failed"; aiError?:string; createdAt:string }[];
   diary: Record<string, any>; papers: Record<string, Paper>;
   settings: { background: { color: string; imageUrl: string | null }; tabBackgrounds: { sticker: string; idea: string; group: string }; orientation: "landscape" | "portrait" };
   profile: { nickname: string; personalCode: string };
@@ -418,7 +418,7 @@ export const api = {
     const db = await load(); const memo = args.memo ?? ""; const images = args.images ?? [];
     if (!memo.trim() && images.length === 0 && !(args.sourceUrl ?? "").trim()) throw new Error("메모나 이미지 중 하나는 넣어줘요.");
     const id = nextId(db, "idea");
-    const idea = { id, title: memo.trim().split("\n")[0]?.slice(0, 60) ?? "", memo, source: args.source ?? "other", sourceUrl: args.sourceUrl ?? "", sourceLabel: (args.sourceLabel ?? "").trim(), folderColor: "#e3d3ae", imageUrls: images.map(dataUrl), summary: "", tags: [] as string[], palette: [] as string[], usePoint: "", aiStatus: "none" as "none" | "done" | "failed", createdAt: now() };
+    const idea = { id, title: memo.trim().split("\n")[0]?.slice(0, 60) ?? "", memo, source: args.source ?? "other", sourceUrl: args.sourceUrl ?? "", sourceLabel: (args.sourceLabel ?? "").trim(), folderColor: "#e3d3ae", imageUrls: images.map(dataUrl), summary: "", tags: [] as string[], palette: [] as string[], usePoint: "", aiStatus: "none" as "none" | "done" | "failed", aiError: "", createdAt: now() };
     db.ideas.push(idea);
     await save();
     if (!args.organize) return { id, aiStatus: idea.aiStatus };
@@ -426,11 +426,11 @@ export const api = {
       const ai = await organizeWithAi({ memo, sourceLabel: idea.sourceLabel, sourceUrl: idea.sourceUrl, images });
       if (ai.title) idea.title = ai.title;
       idea.summary = ai.summary; idea.tags = ai.tags; idea.palette = ai.palette; idea.usePoint = ai.usePoint;
-      idea.aiStatus = "done";
-    } catch { idea.aiStatus = "failed"; } // 실패해도 수동 저장은 유지
-    await save(); return { id, aiStatus: idea.aiStatus };
+      idea.aiStatus = "done"; idea.aiError = "";
+    } catch (e) { idea.aiStatus = "failed"; idea.aiError = e instanceof Error ? e.message : String(e); }
+    await save(); return { id, aiStatus: idea.aiStatus, aiError: idea.aiError };
   },
-  async organizeIdea(args: { id: number; image?: ImageInput }): Promise<{ aiStatus: "done" | "failed" }> {
+  async organizeIdea(args: { id: number; image?: ImageInput }): Promise<{ aiStatus: "done" | "failed"; aiError?: string }> {
     const db = await load(); const idea = db.ideas.find((x) => x.id === args.id);
     if (!idea) return { aiStatus: "failed" };
     try {
@@ -441,9 +441,9 @@ export const api = {
       const ai = await organizeWithAi({ memo: idea.memo, sourceLabel: idea.sourceLabel, sourceUrl: idea.sourceUrl, images });
       if (ai.title) idea.title = ai.title;
       idea.summary = ai.summary; idea.tags = ai.tags; idea.palette = ai.palette; idea.usePoint = ai.usePoint;
-      idea.aiStatus = "done";
-    } catch { idea.aiStatus = "failed"; }
-    await save(); return { aiStatus: idea.aiStatus };
+      idea.aiStatus = "done"; idea.aiError = "";
+    } catch (e) { idea.aiStatus = "failed"; idea.aiError = e instanceof Error ? e.message : String(e); }
+    await save(); return { aiStatus: idea.aiStatus, aiError: idea.aiError };
   },
   async updateIdea(args: { id: number; title?: string; memo?: string; sourceLabel?: string; folderColor?: string }) {
     const db = await load(); const idea = db.ideas.find((x) => x.id === args.id);

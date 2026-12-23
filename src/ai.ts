@@ -44,7 +44,12 @@ export async function organizeWithAi(args: {
       images: args.images.slice(0, 3),
     }),
   });
-  if (!res.ok) throw new Error(`ai_failed_${res.status}`);
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({} as Record<string, unknown>));
+    const code = String((errBody as Record<string, unknown>).error ?? "");
+    const detail = String((errBody as Record<string, unknown>).detail ?? "");
+    throw new Error([`ai_${code || "failed"}_${res.status}`, detail].filter(Boolean).join(": "));
+  }
   const body = await res.json();
   return {
     title: String(body.title ?? ""),
