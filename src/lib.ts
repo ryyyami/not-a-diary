@@ -341,7 +341,7 @@ export const POLAROID_FILTER_CSS: Record<PolaroidFilter, string> = {
   noir: "saturate(0.55) brightness(0.58) contrast(1.32)",
   // Teal-and-orange film look from reference stills: warm highlights,
   // saturated cyan/blue, minty shadows, lifted faded blacks.
-  cinema: "saturate(1.28) contrast(0.94) brightness(1.05) sepia(0.16) hue-rotate(-8deg)",
+  cinema: "saturate(1.55) contrast(1.08) brightness(1.03) sepia(0.12) hue-rotate(-8deg)",
 };
 
 /**
@@ -433,10 +433,10 @@ export async function applyPolaroidFilter(
       const lum = gray / 255;
       const shadow = (1 - lum) * (1 - lum);
       const highlight = lum * lum;
-      const fade = (v: number) => (v * 0.92 + 14 - 128) * 1.04 + 128;
-      data[i] = clamp(fade(gray + (r - gray) * 1.18 - 6 * shadow + 12 * highlight));
-      data[i + 1] = clamp(fade(gray + (g - gray) * 1.24 + 10 * shadow + 4 * highlight));
-      data[i + 2] = clamp(fade(gray + (b - gray) * 1.32 + 14 * shadow - 10 * highlight));
+      const fade = (v: number) => (v * 0.96 + 6 - 128) * 1.12 + 128;
+      data[i] = clamp(fade(gray + (r - gray) * 1.42 - 8 * shadow + 16 * highlight));
+      data[i + 1] = clamp(fade(gray + (g - gray) * 1.48 + 14 * shadow + 6 * highlight));
+      data[i + 2] = clamp(fade(gray + (b - gray) * 1.58 + 20 * shadow - 14 * highlight));
     } else if (filter === "noir") {
       // Desaturate to ~55%, then a dark gamma curve with crushed blacks:
       // 248->~165, 174->~88, 142->~62, 80->~26 (reference estimate).
