@@ -43,6 +43,7 @@ import {
   drawTape,
   isBasicSticker,
   prepareImage,
+  rebakePrintImage,
   renderPolaroidExport,
   shareCanvasImage,
   shareOriginalPhoto,
@@ -238,7 +239,13 @@ export function PolaroidTab({
     try {
       const [aw, ah] = POLAROID_SIZES[args.size].imageAspect.split("/").map(Number);
       const image = await applyPolaroidFilter(current, args.filter, args.adjust, (aw ?? 1) / (ah ?? 1), args.grain);
-      const { id } = await api.addPolaroid({ image, caption: "", size: args.size });
+      // Keep the unfiltered framed photo so filter/grain can be changed
+      // after saving without stacking. Skipped when nothing is applied
+      // (the saved image itself is the base then).
+      const baseImage = args.filter !== "none" || args.grain > 0
+        ? await applyPolaroidFilter(current, "none", args.adjust, (aw ?? 1) / (ah ?? 1), 0)
+        : undefined;
+      const { id } = await api.addPolaroid({ image, baseImage, filter: args.filter, grain: args.grain, caption: "", size: args.size });
       await api.updatePolaroid({
         id,
         caption: args.caption,
@@ -483,6 +490,19 @@ const PRINT_FILTERS: { key: PolaroidFilter; labelKey: TranslationKey }[] = [
   { key: "clean", labelKey: "filterClean" },
 ];
 
+/** Inset of the photo window inside the print, so overlays like grain
+ *  stay on the photo and the white frame stays clean. Pads are % of
+ *  frame width; vertical insets convert to % of frame height. */
+function photoAreaInset(size: PolaroidSize): CSSProperties {
+  const spec = POLAROID_SIZES[size];
+  return {
+    top: `${spec.padTop / spec.frameAspect}%`,
+    bottom: `${spec.padBottom / spec.frameAspect}%`,
+    left: `${spec.padSide}%`,
+    right: `${spec.padSide}%`,
+  };
+}
+
 const PRINT_SIZE_SHAPES: Record<PolaroidSize, string> = {
   mini: "h-[22px] w-[15px]",
   square: "h-[19px] w-[19px]",
@@ -549,7 +569,7 @@ function PolaroidCreationEditor({
             onChange={setAdjust}
             active={adjusting}
           />
-          <GrainOverlay grain={grain} />
+          <GrainOverlay grain={grain} style={photoAreaInset(size)} />
           <PolaroidFramePhoto size={size} />
           <DoodleCanvas
             strokes={doodle}
@@ -743,10 +763,22 @@ function PolaroidEditor({
   const [brush, setBrush] = useState<BrushKind>("pen");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [exporting, setExporting] = useState(false);
+  // Finished prints can be re-filtered: preview from the stored
+  // unfiltered base (legacy prints fall back to the saved image, so a
+  // new filter applies on top of what they already have).
+  const baseUrl: string = polaroid.baseImageUrl ?? polaroid.imageUrl;
+  const [filter, setFilter] = useState<PolaroidFilter>((polaroid.filter as PolaroidFilter) ?? "none");
+  const [grain, setGrain] = useState<number>(polaroid.grain ?? 0);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
   const save = useMutation({
-    mutationFn: () => api.updatePolaroid({ id: polaroid.id, caption, date, doodle, rotation, size }),
+    mutationFn: async () => {
+      const image = await rebakePrintImage(baseUrl, filter, grain);
+      const base = filter !== "none" || grain > 0
+        ? await rebakePrintImage(baseUrl, "none", 0)
+        : null;
+      return api.updatePolaroid({ id: polaroid.id, caption, date, doodle, rotation, size, image, baseImage: base, filter, grain });
+    },
     onSuccess: async () => {
       await invalidate();
       showNotice(t("polaroidSaved"));
@@ -767,7 +799,8 @@ function PolaroidEditor({
   const exportImage = async () => {
     setExporting(true);
     try {
-      const canvas = await renderPolaroidExport({ ...polaroid, caption, date, doodle, rotation, size });
+      const baked = await rebakePrintImage(baseUrl, filter, grain);
+      const canvas = await renderPolaroidExport({ ...polaroid, imageUrl: `data:${baked.mimeType};base64,${baked.dataBase64}`, caption, date, doodle, rotation, size });
       const result = await shareCanvasImage(canvas, `polaroid-${polaroid.id}.jpg`);
       showNotice(
         result === "shared" ? t("finishedShared") : t("finishedDownloaded"),
@@ -787,12 +820,13 @@ function PolaroidEditor({
       >
         <div className="polaroid-frame relative" style={frameStyle(size, rotation)}>
           <img
-            src={polaroid.imageUrl}
+            src={baseUrl}
             alt={caption || t("polaroidPhoto")}
             className="polaroid-photo block w-full object-cover"
-            style={{ aspectRatio: POLAROID_SIZES[size].imageAspect }}
+            style={{ aspectRatio: POLAROID_SIZES[size].imageAspect, filter: POLAROID_FILTER_CSS[filter] }}
             draggable={false}
           />
+          <GrainOverlay grain={grain} style={photoAreaInset(size)} />
           <PolaroidFramePhoto size={size} />
           <DoodleCanvas
             strokes={doodle}
@@ -810,6 +844,23 @@ function PolaroidEditor({
       <p className="mt-3 text-center text-sm text-[var(--dim)]">
         {t("polaroidDrawHint")}
       </p>
+      <GrainSlider grain={grain} onChange={setGrain} />
+      <div role="group" aria-label={t("filter")} className="mt-4 flex gap-2 overflow-x-auto pb-1">
+        {PRINT_FILTERS.map(({ key, labelKey }) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={filter === key}
+            onClick={() => setFilter(key)}
+            className={`w-[72px] shrink-0 rounded-2xl p-1.5 text-center text-xs font-semibold shadow-sm ring-1 ${
+              filter === key ? "bg-[#14171d] text-white ring-[#14171d]" : "bg-white text-[#14171d] ring-black/10"
+            }`}
+          >
+            <img src={baseUrl} alt="" className="h-12 w-full rounded-xl object-cover" style={{ filter: POLAROID_FILTER_CSS[key] }} draggable={false} />
+            <span className="mt-1 block">{t(labelKey)}</span>
+          </button>
+        ))}
+      </div>
       <div className="mt-3">
         <PenToolbar
           color={color}

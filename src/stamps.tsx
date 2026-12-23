@@ -21,6 +21,7 @@ import {
   applyPolaroidFilter,
   DEFAULT_PHOTO_ADJUST,
   prepareImage,
+  rebakePrintImage,
   renderStampExport,
   shareCanvasImage,
   shareOriginalPhoto,
@@ -48,6 +49,14 @@ const STAMP_FILTERS: { key: PolaroidFilter; labelKey: TranslationKey }[] = [
   { key: "cinema", labelKey: "filterCinema" },
   { key: "clean", labelKey: "filterClean" },
 ];
+
+/** Photo-window inset inside the stamp, so grain stays off the border. */
+const STAMP_PHOTO_INSET = {
+  top: `${STAMP.pad / STAMP.frameAspect}%`,
+  bottom: `${STAMP.pad / STAMP.frameAspect}%`,
+  left: `${STAMP.pad}%`,
+  right: `${STAMP.pad}%`,
+};
 
 /** Tiny deterministic placement differences, like stamps laid out by hand. */
 function wallVariation(index: number): { x: number; y: number; rotation: number } {
@@ -154,7 +163,10 @@ export function StampTab({
     setSavingStamp(true);
     try {
       const image = await applyPolaroidFilter(current, args.filter, args.adjust, 87 / 109, args.grain);
-      const { id } = await api.addStamp({ image });
+      const baseImage = args.filter !== "none" || args.grain > 0
+        ? await applyPolaroidFilter(current, "none", args.adjust, 87 / 109, 0)
+        : undefined;
+      const { id } = await api.addStamp({ image, baseImage, filter: args.filter, grain: args.grain });
       if (args.doodle.length > 0) {
         await api.updateStamp({ id, doodle: args.doodle, rotation: 0 });
       }
@@ -398,7 +410,7 @@ function StampCreationEditor({
       )}
       <div className="mx-auto" style={{ maxWidth: 300 }}>
         <StampFrame imageUrl={image.previewUrl} alt={t("stampPhoto")} filterCss={POLAROID_FILTER_CSS[filter]} adjust={adjust} onAdjust={setAdjust} adjustActive={adjusting}>
-          <GrainOverlay grain={grain} />
+          <GrainOverlay grain={grain} style={STAMP_PHOTO_INSET} />
           <DoodleCanvas
             strokes={doodle}
             onChange={setDoodle}
@@ -532,10 +544,19 @@ function StampEditor({
   const [brush, setBrush] = useState<BrushKind>("pen");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const baseUrl: string = stamp.baseImageUrl ?? stamp.imageUrl;
+  const [filter, setFilter] = useState<PolaroidFilter>((stamp.filter as PolaroidFilter) ?? "none");
+  const [grain, setGrain] = useState<number>(stamp.grain ?? 0);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
   const save = useMutation({
-    mutationFn: () => api.updateStamp({ id: stamp.id, doodle, rotation }),
+    mutationFn: async () => {
+      const image = await rebakePrintImage(baseUrl, filter, grain);
+      const base = filter !== "none" || grain > 0
+        ? await rebakePrintImage(baseUrl, "none", 0)
+        : null;
+      return api.updateStamp({ id: stamp.id, doodle, rotation, image, baseImage: base, filter, grain });
+    },
     onSuccess: async () => {
       await invalidate();
       showNotice(t("stampSaved"));
@@ -556,7 +577,8 @@ function StampEditor({
   const exportImage = async () => {
     setExporting(true);
     try {
-      const canvas = await renderStampExport({ ...stamp, doodle, rotation });
+      const baked = await rebakePrintImage(baseUrl, filter, grain);
+      const canvas = await renderStampExport({ ...stamp, imageUrl: `data:${baked.mimeType};base64,${baked.dataBase64}`, doodle, rotation });
       const result = await shareCanvasImage(canvas, `stamp-${stamp.id}.jpg`);
       showNotice(
         result === "shared" ? t("finishedShared") : t("finishedDownloaded"),
@@ -572,7 +594,8 @@ function StampEditor({
     <Modal title={t("stampEditorTitle")} onClose={onClose}>
       <div className="mx-auto" style={{ maxWidth: 300 }}>
         <div style={{ transform: `rotate(${rotation}deg)` }}>
-          <StampFrame imageUrl={stamp.imageUrl} alt={t("stampPhoto")}>
+          <StampFrame imageUrl={baseUrl} alt={t("stampPhoto")} filterCss={POLAROID_FILTER_CSS[filter]}>
+            <GrainOverlay grain={grain} style={STAMP_PHOTO_INSET} />
             <DoodleCanvas
               strokes={doodle}
               onChange={setDoodle}
@@ -589,6 +612,23 @@ function StampEditor({
       <p className="mt-3 text-center text-sm text-[var(--dim)]">
         {t("stampDrawHint")}
       </p>
+      <GrainSlider grain={grain} onChange={setGrain} />
+      <div role="group" aria-label={t("filter")} className="mt-4 flex gap-2 overflow-x-auto pb-1">
+        {STAMP_FILTERS.map(({ key, labelKey }) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={filter === key}
+            onClick={() => setFilter(key)}
+            className={`w-[72px] shrink-0 rounded-2xl p-1.5 text-center text-xs font-semibold shadow-sm ring-1 ${
+              filter === key ? "bg-[#14171d] text-white ring-[#14171d]" : "bg-white text-[#14171d] ring-black/10"
+            }`}
+          >
+            <img src={baseUrl} alt="" className="h-12 w-full rounded-xl object-cover" style={{ filter: POLAROID_FILTER_CSS[key] }} draggable={false} />
+            <span className="mt-1 block">{t(labelKey)}</span>
+          </button>
+        ))}
+      </div>
       <div className="mt-3">
         <PenToolbar
           color={color}

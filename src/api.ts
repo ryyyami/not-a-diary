@@ -321,16 +321,21 @@ export const api = {
     const db = await load(); db.settings.orientation = args.orientation; await save();
     return { orientation: args.orientation };
   },
-  async addPolaroid(args: { image: ImageInput; caption?: string; date?: string; size?: "mini" | "square" | "wide" }) {
+  async addPolaroid(args: { image: ImageInput; baseImage?: ImageInput; filter?: string; grain?: number; caption?: string; date?: string; size?: "mini" | "square" | "wide" }) {
     const db = await load();
     const min = db.polaroids.length ? Math.min(...db.polaroids.map((p) => p.sortOrder)) : 1;
     const id = nextId(db, "polaroid");
-    db.polaroids.push({ id, imageUrl: dataUrl(args.image), caption: args.caption ?? "", date: args.date ?? "", doodle: [] as Stroke[], rotation: Math.round((Math.random() * 4 - 2) * 10) / 10, size: args.size ?? "mini", sortOrder: min - 1, createdAt: now() });
+    db.polaroids.push({ id, imageUrl: dataUrl(args.image), ...(args.baseImage ? { baseImageUrl: dataUrl(args.baseImage) } : {}), filter: args.filter ?? "none", grain: args.grain ?? 0, caption: args.caption ?? "", date: args.date ?? "", doodle: [] as Stroke[], rotation: Math.round((Math.random() * 4 - 2) * 10) / 10, size: args.size ?? "mini", sortOrder: min - 1, createdAt: now() });
     await save(); return { id };
   },
-  async updatePolaroid(args: { id: number; caption: string; date?: string; doodle: Stroke[]; rotation: number; size?: "mini" | "square" | "wide" }) {
+  async updatePolaroid(args: { id: number; caption: string; date?: string; doodle: Stroke[]; rotation: number; size?: "mini" | "square" | "wide"; image?: ImageInput; baseImage?: ImageInput | null; filter?: string; grain?: number }) {
     const db = await load(); const p = db.polaroids.find((x) => x.id === args.id);
-    if (p) { p.caption = args.caption; p.date = args.date ?? ""; p.doodle = args.doodle; p.rotation = args.rotation; p.size = args.size ?? "mini"; await save(); }
+    if (p) { p.caption = args.caption; p.date = args.date ?? ""; p.doodle = args.doodle; p.rotation = args.rotation; p.size = args.size ?? "mini";
+      if (args.image) p.imageUrl = dataUrl(args.image);
+      if (args.baseImage === null) delete p.baseImageUrl; else if (args.baseImage) p.baseImageUrl = dataUrl(args.baseImage);
+      if (args.filter !== undefined) p.filter = args.filter;
+      if (args.grain !== undefined) p.grain = args.grain;
+      await save(); }
     return { ok: true as const };
   },
   async reorderPolaroids(args: { ids: number[] }) {
@@ -344,16 +349,21 @@ export const api = {
     const db = await load(); db.polaroids = db.polaroids.filter((p) => p.id !== args.id); await save();
     return { ok: true as const };
   },
-  async addStamp(args: { image: ImageInput }) {
+  async addStamp(args: { image: ImageInput; baseImage?: ImageInput; filter?: string; grain?: number }) {
     const db = await load(); db.stamps ??= [];
     const min = db.stamps.length ? Math.min(...db.stamps.map((p) => p.sortOrder)) : 1;
     const id = nextId(db, "stamp");
-    db.stamps.push({ id, imageUrl: dataUrl(args.image), doodle: [] as Stroke[], rotation: Math.round((Math.random() * 3 - 1.5) * 10) / 10, sortOrder: min - 1, createdAt: now() });
+    db.stamps.push({ id, imageUrl: dataUrl(args.image), ...(args.baseImage ? { baseImageUrl: dataUrl(args.baseImage) } : {}), filter: args.filter ?? "none", grain: args.grain ?? 0, doodle: [] as Stroke[], rotation: Math.round((Math.random() * 3 - 1.5) * 10) / 10, sortOrder: min - 1, createdAt: now() });
     await save(); return { id };
   },
-  async updateStamp(args: { id: number; doodle: Stroke[]; rotation: number }) {
+  async updateStamp(args: { id: number; doodle: Stroke[]; rotation: number; image?: ImageInput; baseImage?: ImageInput | null; filter?: string; grain?: number }) {
     const db = await load(); const p = (db.stamps ?? []).find((x) => x.id === args.id);
-    if (p) { p.doodle = args.doodle; p.rotation = args.rotation; await save(); }
+    if (p) { p.doodle = args.doodle; p.rotation = args.rotation;
+      if (args.image) p.imageUrl = dataUrl(args.image);
+      if (args.baseImage === null) delete p.baseImageUrl; else if (args.baseImage) p.baseImageUrl = dataUrl(args.baseImage);
+      if (args.filter !== undefined) p.filter = args.filter;
+      if (args.grain !== undefined) p.grain = args.grain;
+      await save(); }
     return { ok: true as const };
   },
   async reorderStamps(args: { ids: number[] }) {

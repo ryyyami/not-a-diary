@@ -73,12 +73,15 @@ export function BasicSticker({ name, className }: { name: string; className?: st
 
 /** Photograph of a real instant-film print, laid over the photo. */
 export function PolaroidFramePhoto({ size }: { size: PolaroidSize }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
   return (
     <img
       src={POLAROID_SIZES[size].frameUrl}
       alt=""
       aria-hidden="true"
       draggable={false}
+      onError={() => setFailed(true)}
       className="polaroid-frame-photo"
     />
   );
@@ -893,7 +896,7 @@ export function TabBackgroundPicker({
 /** Film-grain preview overlay for the creation editors. The saved image
  *  gets real per-pixel noise in applyPolaroidFilter; this only previews
  *  the strength. */
-export function GrainOverlay({ grain }: { grain: number }) {
+export function GrainOverlay({ grain, style }: { grain: number; style?: CSSProperties }) {
   if (grain <= 0) return null;
   const noiseSvg =
     "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E";
@@ -902,6 +905,7 @@ export function GrainOverlay({ grain }: { grain: number }) {
       aria-hidden="true"
       className="pointer-events-none absolute inset-0 z-[2]"
       style={{
+        ...style,
         backgroundImage: `url("${noiseSvg}")`,
         backgroundSize: "160px 160px",
         opacity: grain * 0.55,

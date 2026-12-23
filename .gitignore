@@ -4,3 +4,4 @@ _orig
 *.muse-github-snapshot-sync.json
 src/assets/*.webp
 public/icons/*.png
+src/assets/*.png

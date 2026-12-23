@@ -3,9 +3,9 @@ import type { api } from "./api";
 import type { Language } from "./i18n";
 import paperCrumpledUrl from "./assets/paper-crumpled.webp";
 import paperFiberUrl from "./assets/paper-fiber.webp";
-import polaroidFrameMiniUrl from "./assets/polaroid-frame-mini.webp";
-import polaroidFrameSquareUrl from "./assets/polaroid-frame-square.webp";
-import polaroidFrameWideUrl from "./assets/polaroid-frame-wide.webp";
+import polaroidFrameMiniUrl from "./assets/polaroid-frame-mini.png";
+import polaroidFrameSquareUrl from "./assets/polaroid-frame-square.png";
+import polaroidFrameWideUrl from "./assets/polaroid-frame-wide.png";
 
 export { paperCrumpledUrl, paperFiberUrl };
 
@@ -467,6 +467,33 @@ export async function applyPolaroidFilter(
   ctx.putImageData(pixels, 0, 0);
   const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
   return { dataBase64: dataUrl.split(",")[1] ?? "", mimeType: "image/jpeg" };
+}
+
+/**
+ * Re-bake a filter/grain onto an already-framed saved print image.
+ * Used when editing a finished polaroid/stamp: the stored base image
+ * (unfiltered) is re-filtered so changes never stack.
+ */
+export async function rebakePrintImage(
+  imageUrl: string,
+  filter: PolaroidFilter,
+  grain = 0,
+): Promise<{ dataBase64: string; mimeType: string }> {
+  const img = await loadImage(imageUrl);
+  const match = /^data:([^;,]+);base64,(.*)$/s.exec(imageUrl);
+  return applyPolaroidFilter(
+    {
+      dataBase64: match?.[2] ?? "",
+      mimeType: match?.[1] ?? "image/jpeg",
+      previewUrl: imageUrl,
+      width: img.naturalWidth,
+      height: img.naturalHeight,
+    },
+    filter,
+    undefined,
+    undefined,
+    grain,
+  );
 }
 
 /** Fetch a stored blob image back as base64 (for AI re-organizing). */
