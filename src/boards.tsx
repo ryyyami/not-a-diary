@@ -10,6 +10,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   BookHeart,
   Camera,
+  Download,
   Circle,
   ExternalLink,
   Folder,
@@ -44,6 +45,7 @@ import {
   prepareImage,
   renderPolaroidExport,
   shareCanvasImage,
+  shareOriginalPhoto,
   urlToBase64,
   type Idea,
   type Polaroid,
@@ -199,13 +201,14 @@ export function PolaroidTab({
   const onFiles = async (
     files: FileList | null,
     input: HTMLInputElement | null,
+    fromCamera = false,
   ) => {
     if (!files || files.length === 0) return;
     setPreparing(true);
     try {
       const prepared: PreparedImage[] = [];
       for (const file of Array.from(files).slice(0, 12)) {
-        prepared.push(await prepareImage(file, 1400, "jpeg"));
+        prepared.push(await prepareImage(file, 1400, "jpeg", fromCamera));
       }
       setQueue(prepared);
       setQueueTotal(prepared.length);
@@ -232,7 +235,7 @@ export function PolaroidTab({
     try {
       const [aw, ah] = POLAROID_SIZES[args.size].imageAspect.split("/").map(Number);
       const image = await applyPolaroidFilter(current, args.filter, args.adjust, (aw ?? 1) / (ah ?? 1));
-      const { id } = await api.addPolaroid({ image, caption: "", size: args.size });
+      const { id } = await api.addPolaroid({ image, original: current.original, caption: "", size: args.size });
       await api.updatePolaroid({
         id,
         caption: args.caption,
@@ -280,7 +283,7 @@ export function PolaroidTab({
             accept="image/*"
             capture="environment"
             className="hidden"
-            onChange={(e) => void onFiles(e.target.files, e.currentTarget)}
+            onChange={(e) => void onFiles(e.target.files, e.currentTarget, true)}
           />
           <input
             ref={libraryRef}
@@ -447,6 +450,7 @@ export function PolaroidTab({
           current={queueTotal - queue.length + 1}
           total={queueTotal}
           saving={savingPrint}
+          showNotice={showNotice}
           onCancel={() => setQueue((prev) => prev.slice(1))}
           onSave={(args) => void saveCreation(args)}
         />
@@ -484,6 +488,7 @@ function PolaroidCreationEditor({
   current,
   total,
   saving,
+  showNotice,
   onCancel,
   onSave,
 }: {
@@ -491,6 +496,7 @@ function PolaroidCreationEditor({
   current: number;
   total: number;
   saving: boolean;
+  showNotice: ShowNotice;
   onCancel: () => void;
   onSave: (args: {
     size: PolaroidSize;
@@ -658,6 +664,38 @@ function PolaroidCreationEditor({
           className="rounded-full bg-white px-5 py-2.5 text-sm font-semibold shadow-sm ring-1 ring-black/10 disabled:opacity-50"
         >
           {t("cancel")}
+        </button>
+        {image.original && (
+          <button
+            type="button"
+            onClick={() => {
+              void shareOriginalPhoto(image.original!)
+                .then((r) => showNotice(r === "shared" ? t("originalShared") : t("originalDownloaded")))
+                .catch(() => showNotice(t("genericError")));
+            }}
+            className="flex items-center gap-1.5 rounded-full bg-white px-4 py-2.5 text-sm font-semibold shadow-sm ring-1 ring-black/10"
+          >
+            <Download size={16} /> {t("saveOriginal")}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            void (async () => {
+              const [aw, ah] = POLAROID_SIZES[size].imageAspect.split("/").map(Number);
+              const filtered = await applyPolaroidFilter(image, filter, adjust, (aw ?? 1) / (ah ?? 1));
+              const canvas = await renderPolaroidExport({
+                id: 0, imageUrl: `data:${filtered.mimeType};base64,${filtered.dataBase64}`,
+                caption, date, doodle, rotation: 0, size, createdAt: "",
+                originalUrl: null, originalName: null,
+              } as Polaroid);
+              const r = await shareCanvasImage(canvas, "polaroid.jpg");
+              showNotice(r === "shared" ? t("finishedShared") : t("finishedDownloaded"));
+            })().catch(() => showNotice(t("genericError")));
+          }}
+          className="flex items-center gap-1.5 rounded-full bg-white px-4 py-2.5 text-sm font-semibold shadow-sm ring-1 ring-black/10"
+        >
+          <Share2 size={16} /> {t("finishedImage")}
         </button>
         <button
           type="button"
@@ -835,6 +873,19 @@ function PolaroidEditor({
         >
           <Share2 size={18} /> {exporting ? t("making") : t("finishedImage")}
         </button>
+        {polaroid.originalUrl && (
+          <button
+            type="button"
+            onClick={() => {
+              void shareOriginalPhoto({ dataUrl: polaroid.originalUrl, name: polaroid.originalName ?? undefined })
+                .then((r) => showNotice(r === "shared" ? t("originalShared") : t("originalDownloaded")))
+                .catch(() => showNotice(t("genericError")));
+            }}
+            className="flex items-center gap-1.5 rounded-full bg-white px-4 py-2.5 font-hand text-xl shadow-sm ring-1 ring-black/10"
+          >
+            <Download size={18} /> {t("saveOriginal")}
+          </button>
+        )}
         {confirmDelete ? (
           <button
             type="button"

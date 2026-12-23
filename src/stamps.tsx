@@ -7,6 +7,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   BookHeart,
   Camera,
+  Download,
   GripVertical,
   ImagePlus,
   Share2,
@@ -22,6 +23,7 @@ import {
   prepareImage,
   renderStampExport,
   shareCanvasImage,
+  shareOriginalPhoto,
   type PhotoAdjust,
   type PolaroidFilter,
   type PreparedImage,
@@ -118,13 +120,14 @@ export function StampTab({
   const onFiles = async (
     files: FileList | null,
     input: HTMLInputElement | null,
+    fromCamera = false,
   ) => {
     if (!files || files.length === 0) return;
     setPreparing(true);
     try {
       const prepared: PreparedImage[] = [];
       for (const file of Array.from(files).slice(0, 12)) {
-        prepared.push(await prepareImage(file, 1200, "jpeg"));
+        prepared.push(await prepareImage(file, 1200, "jpeg", fromCamera));
       }
       setQueue(prepared);
       setQueueTotal(prepared.length);
@@ -147,7 +150,7 @@ export function StampTab({
     setSavingStamp(true);
     try {
       const image = await applyPolaroidFilter(current, args.filter, args.adjust, 87 / 109);
-      const { id } = await api.addStamp({ image });
+      const { id } = await api.addStamp({ image, original: current.original });
       if (args.doodle.length > 0) {
         await api.updateStamp({ id, doodle: args.doodle, rotation: 0 });
       }
@@ -186,7 +189,7 @@ export function StampTab({
             accept="image/*"
             capture="environment"
             className="hidden"
-            onChange={(e) => void onFiles(e.target.files, e.currentTarget)}
+            onChange={(e) => void onFiles(e.target.files, e.currentTarget, true)}
           />
           <input
             ref={libraryRef}
@@ -335,6 +338,7 @@ export function StampTab({
           current={queueTotal - queue.length + 1}
           total={queueTotal}
           saving={savingStamp}
+          showNotice={showNotice}
           onCancel={() => setQueue((prev) => prev.slice(1))}
           onSave={(args) => void saveCreation(args)}
         />
@@ -358,6 +362,7 @@ function StampCreationEditor({
   current,
   total,
   saving,
+  showNotice,
   onCancel,
   onSave,
 }: {
@@ -365,6 +370,7 @@ function StampCreationEditor({
   current: number;
   total: number;
   saving: boolean;
+  showNotice: ShowNotice;
   onCancel: () => void;
   onSave: (args: { filter: PolaroidFilter; doodle: Stroke[]; adjust: PhotoAdjust }) => void;
 }) {
@@ -454,6 +460,36 @@ function StampCreationEditor({
           className="rounded-full bg-white px-5 py-2.5 text-sm font-semibold shadow-sm ring-1 ring-black/10 disabled:opacity-50"
         >
           {t("cancel")}
+        </button>
+        {image.original && (
+          <button
+            type="button"
+            onClick={() => {
+              void shareOriginalPhoto(image.original!)
+                .then((r) => showNotice(r === "shared" ? t("originalShared") : t("originalDownloaded")))
+                .catch(() => showNotice(t("genericError")));
+            }}
+            className="flex items-center gap-1.5 rounded-full bg-white px-4 py-2.5 text-sm font-semibold shadow-sm ring-1 ring-black/10"
+          >
+            <Download size={16} /> {t("saveOriginal")}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            void (async () => {
+              const filtered = await applyPolaroidFilter(image, filter, adjust, 87 / 109);
+              const canvas = await renderStampExport({
+                id: 0, imageUrl: `data:${filtered.mimeType};base64,${filtered.dataBase64}`,
+                doodle, rotation: 0, createdAt: "", originalUrl: null, originalName: null,
+              } as Stamp);
+              const r = await shareCanvasImage(canvas, "stamp.jpg");
+              showNotice(r === "shared" ? t("finishedShared") : t("finishedDownloaded"));
+            })().catch(() => showNotice(t("genericError")));
+          }}
+          className="flex items-center gap-1.5 rounded-full bg-white px-4 py-2.5 text-sm font-semibold shadow-sm ring-1 ring-black/10"
+        >
+          <Share2 size={16} /> {t("finishedImage")}
         </button>
         <button
           type="button"
@@ -597,6 +633,19 @@ function StampEditor({
         >
           <Share2 size={18} /> {exporting ? t("making") : t("finishedImage")}
         </button>
+        {stamp.originalUrl && (
+          <button
+            type="button"
+            onClick={() => {
+              void shareOriginalPhoto({ dataUrl: stamp.originalUrl, name: stamp.originalName ?? undefined })
+                .then((r) => showNotice(r === "shared" ? t("originalShared") : t("originalDownloaded")))
+                .catch(() => showNotice(t("genericError")));
+            }}
+            className="flex items-center gap-1.5 rounded-full bg-white px-4 py-2.5 font-hand text-xl shadow-sm ring-1 ring-black/10"
+          >
+            <Download size={18} /> {t("saveOriginal")}
+          </button>
+        )}
         {confirmDelete ? (
           <button
             type="button"

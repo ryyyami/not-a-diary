@@ -10,6 +10,7 @@ import { rpc, serverEnabled, session } from "./supabase";
 import { organizeWithAi } from "./ai";
 
 type ImageInput = { dataBase64: string; mimeType: string };
+type OriginalInput = ImageInput & { name?: string };
 type Stroke = { color: string; width: number; erase: boolean; brush?: "pen" | "glow" | "wobble" | "crayon"; points: [number, number][] };
 type PlacedItem = { uid: string; kind: "polaroid" | "sticker" | "stamp" | "text"; refId: number; x: number; y: number; scale: number; rotation: number; aspect: number; text?: string; fontSize?: number; font?: "gaegu" | "melody" | "jua" | "batang" | "sans"; align?: "left" | "center" | "right" };
 type Paper = { type: "grid" | "crumpled" | "plain" | "color" | "pattern"; color: string; accentColor: string; pattern: "dots" | "checker" | "stripes" | "stars" };
@@ -311,11 +312,11 @@ export const api = {
     const db = await load(); db.settings.orientation = args.orientation; await save();
     return { orientation: args.orientation };
   },
-  async addPolaroid(args: { image: ImageInput; caption?: string; date?: string; size?: "mini" | "square" | "wide" }) {
+  async addPolaroid(args: { image: ImageInput; original?: OriginalInput; caption?: string; date?: string; size?: "mini" | "square" | "wide" }) {
     const db = await load();
     const min = db.polaroids.length ? Math.min(...db.polaroids.map((p) => p.sortOrder)) : 1;
     const id = nextId(db, "polaroid");
-    db.polaroids.push({ id, imageUrl: dataUrl(args.image), caption: args.caption ?? "", date: args.date ?? "", doodle: [] as Stroke[], rotation: Math.round((Math.random() * 4 - 2) * 10) / 10, size: args.size ?? "mini", sortOrder: min - 1, createdAt: now() });
+    db.polaroids.push({ id, imageUrl: dataUrl(args.image), originalUrl: args.original ? dataUrl(args.original) : null, originalName: args.original?.name ?? null, caption: args.caption ?? "", date: args.date ?? "", doodle: [] as Stroke[], rotation: Math.round((Math.random() * 4 - 2) * 10) / 10, size: args.size ?? "mini", sortOrder: min - 1, createdAt: now() });
     await save(); return { id };
   },
   async updatePolaroid(args: { id: number; caption: string; date?: string; doodle: Stroke[]; rotation: number; size?: "mini" | "square" | "wide" }) {
@@ -334,11 +335,11 @@ export const api = {
     const db = await load(); db.polaroids = db.polaroids.filter((p) => p.id !== args.id); await save();
     return { ok: true as const };
   },
-  async addStamp(args: { image: ImageInput }) {
+  async addStamp(args: { image: ImageInput; original?: OriginalInput }) {
     const db = await load(); db.stamps ??= [];
     const min = db.stamps.length ? Math.min(...db.stamps.map((p) => p.sortOrder)) : 1;
     const id = nextId(db, "stamp");
-    db.stamps.push({ id, imageUrl: dataUrl(args.image), doodle: [] as Stroke[], rotation: Math.round((Math.random() * 3 - 1.5) * 10) / 10, sortOrder: min - 1, createdAt: now() });
+    db.stamps.push({ id, imageUrl: dataUrl(args.image), originalUrl: args.original ? dataUrl(args.original) : null, originalName: args.original?.name ?? null, doodle: [] as Stroke[], rotation: Math.round((Math.random() * 3 - 1.5) * 10) / 10, sortOrder: min - 1, createdAt: now() });
     await save(); return { id };
   },
   async updateStamp(args: { id: number; doodle: Stroke[]; rotation: number }) {

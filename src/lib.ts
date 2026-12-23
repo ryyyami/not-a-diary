@@ -246,12 +246,21 @@ export function prettyDate(key: string, lang: Language = "en"): string {
   }).format(d);
 }
 
+export interface OriginalPhoto {
+  dataBase64: string;
+  mimeType: string;
+  name: string;
+}
+
 export interface PreparedImage {
   dataBase64: string;
   mimeType: string;
   previewUrl: string;
   width: number;
   height: number;
+  // Untouched camera file, kept only for direct captures so the original
+  // can be saved to the phone later. Absent for library picks.
+  original?: OriginalPhoto;
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -271,6 +280,7 @@ export async function prepareImage(
   file: File | Blob,
   maxDim: number,
   format: "jpeg" | "png",
+  keepOriginal = false,
 ): Promise<PreparedImage> {
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -290,12 +300,26 @@ export async function prepareImage(
     ctx.drawImage(img, 0, 0, width, height);
     const mimeType = format === "png" ? "image/png" : "image/jpeg";
     const dataUrl = canvas.toDataURL(mimeType, 0.85);
+    let original: OriginalPhoto | undefined;
+    if (keepOriginal) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      original = {
+        dataBase64: btoa(binary),
+        mimeType: file.type || "image/jpeg",
+        name: file instanceof File && file.name ? file.name : "photo.jpg",
+      };
+    }
     return {
       dataBase64: dataUrl.split(",")[1] ?? "",
       mimeType,
       previewUrl: dataUrl,
       width,
       height,
+      original,
     };
   } finally {
     URL.revokeObjectURL(objectUrl);
@@ -582,6 +606,48 @@ export async function shareCanvasImage(
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return "downloaded";
+}
+
+/**
+ * Save an untouched original photo to the phone. iOS Safari cannot write
+ * to Photos from a download link, so prefer the share sheet (which offers
+ * "Save Image") and fall back to a plain download elsewhere.
+ */
+export async function shareOriginalPhoto(
+  source: OriginalPhoto | { dataUrl: string; name?: string },
+): Promise<"shared" | "downloaded"> {
+  let blob: Blob;
+  let name: string;
+  if ("dataUrl" in source) {
+    blob = await (await fetch(source.dataUrl)).blob();
+    name = source.name || "photo.jpg";
+  } else {
+    const binary = atob(source.dataBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    blob = new Blob([bytes], { type: source.mimeType });
+    name = source.name || "photo.jpg";
+  }
+  const file = new File([blob], name, { type: blob.type || "image/jpeg" });
+  const nav = navigator as Navigator & {
+    canShare?: (data: { files: File[] }) => boolean;
+  };
+  if (nav.canShare?.({ files: [file] }) && nav.share) {
+    try {
+      await nav.share({ files: [file] });
+      return "shared";
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return "shared";
+      // fall through to download
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
   return "downloaded";
