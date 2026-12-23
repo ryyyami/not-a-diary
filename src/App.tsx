@@ -18,6 +18,8 @@ import {
   BookHeart,
   Camera,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   GripVertical,
   ImagePlus,
@@ -28,8 +30,6 @@ import {
   Palette,
   PenLine,
   Plus,
-  RectangleHorizontal,
-  RectangleVertical,
   Save,
   Scaling,
   Share2,
@@ -142,6 +142,15 @@ export function App() {
       window.removeEventListener(SYNCED_EVENT, onSynced);
     };
   }, [queryClient]);
+  // The interface is landscape-only. Ask the OS to lock it where the
+  // platform allows (installed PWA on Android); iOS Safari ignores the
+  // request, so the layout itself also never switches to portrait.
+  useEffect(() => {
+    const orientation = window.screen?.orientation as
+      | (ScreenOrientation & { lock?: (o: string) => Promise<void> })
+      | undefined;
+    orientation?.lock?.("landscape").catch(() => undefined);
+  }, []);
   const [date, setDate] = useState(todayKey());
   // Which page of the selected date is open ("1" = the original page).
   const [pageId, setPageId] = useState("1");
@@ -352,24 +361,6 @@ export function App() {
     }
   };
 
-  // Global orientation is only the default for brand-new pages; each
-  // saved page keeps its own direction (see DiaryTab).
-  const orientation: Orientation = state?.orientation ?? "landscape";
-  const changeOrientation = async (
-    next: Orientation,
-    target?: { date: string; pageId: string },
-  ) => {
-    queryClient.setQueryData<State>(["state"], (old) =>
-      old ? { ...old, orientation: next } : old,
-    );
-    try {
-      await api.updateOrientation({ orientation: next, date: target?.date, pageId: target?.pageId });
-    } catch (e) {
-      await queryClient.invalidateQueries({ queryKey: ["state"] });
-      showNotice(errorMessage(e, lang, t, "orientationFailed"));
-    }
-  };
-
   const clearBackgroundImage = async () => {
     const request = ++backgroundRequest.current;
     const color = background.color;
@@ -388,13 +379,16 @@ export function App() {
 
   const addToDiary = async (kind: "polaroid" | "sticker" | "stamp", refId: number, aspect: number) => {
     try {
-      const { entry, orientation: pageOrientation } = await api.getDiary({ date, pageId });
+      const { entry, orientation: storedOrientation } = await api.getDiary({ date, pageId });
+      // The editor is landscape-only; a page saved in portrait keeps its
+      // stored direction, so content is remapped to landscape for the
+      // placement and back to the stored direction for saving.
       const remapped = entry
         ? transformDiaryContent(
             entry.doodle as Stroke[],
             entry.items as PlacedItem[],
-            entry.orientation ?? pageOrientation,
-            pageOrientation,
+            entry.orientation ?? storedOrientation,
+            "landscape",
           )
         : { doodle: [] as Stroke[], items: [] as PlacedItem[] };
       const items: PlacedItem[] = [...remapped.items];
@@ -408,6 +402,12 @@ export function App() {
         rotation: 0,
         aspect,
       });
+      const stored = transformDiaryContent(
+        remapped.doodle,
+        items,
+        "landscape",
+        storedOrientation,
+      );
       await api.saveDiary({
         date,
         pageId,
@@ -415,9 +415,9 @@ export function App() {
         titleVisible: entry?.titleVisible ?? true,
         body: entry?.body ?? "",
         mood: entry?.mood ?? "",
-        doodle: remapped.doodle,
-        items,
-        orientation: pageOrientation,
+        doodle: stored.doodle,
+        items: stored.items,
+        orientation: storedOrientation,
       });
       await Promise.all([
         queryClient.fetchQuery({
@@ -495,8 +495,6 @@ export function App() {
                 selectDiaryPage={selectDiaryPage}
                 showNotice={showNotice}
                 groups={myGroups}
-                orientation={orientation}
-                onOrientationChange={changeOrientation}
                 background={background}
                 backgroundSaving={backgroundSaving}
                 onPreviewBackgroundColor={previewBackgroundColor}
@@ -611,6 +609,14 @@ function BinderRings() {
   );
 }
 
+type FlipTarget = { date: string; pageId: string };
+
+function shiftDateKey(date: string, days: number): string {
+  const [y = 1970, m = 1, d = 1] = date.split("-").map(Number);
+  const next = new Date(Date.UTC(y, m - 1, d + days));
+  return next.toISOString().slice(0, 10);
+}
+
 function DiaryTab({
   state,
   syncEpoch,
@@ -621,8 +627,6 @@ function DiaryTab({
   selectDiaryPage,
   showNotice,
   groups,
-  orientation,
-  onOrientationChange,
   ...backgroundControls
 }: {
   state: State;
@@ -634,11 +638,6 @@ function DiaryTab({
   selectDiaryPage: (d: string, p: string) => void;
   showNotice: (msg: string) => void;
   groups: { id: string | number; name: string }[];
-  orientation: Orientation;
-  onOrientationChange: (
-    orientation: Orientation,
-    target?: { date: string; pageId: string },
-  ) => Promise<void>;
 } & BackgroundControls) {
   const { lang, t } = useLanguage();
   const queryClient = useQueryClient();
@@ -647,38 +646,100 @@ function DiaryTab({
     queryFn: () => api.getDiary({ date, pageId }),
   });
   const pages = diaryQuery.data?.pages ?? [];
-  // Direction belongs to the page, not the app: a saved page opens in
-  // its own orientation, and toggling only affects this page (plus the
-  // default new pages start from). `orientation` prop is that default.
-  const [pageOrientation, setPageOrientation] = useState<Orientation | null>(null);
-  useEffect(() => {
-    setPageOrientation(null);
-  }, [date, pageId, syncEpoch]);
-  const savedOrientation = diaryQuery.data?.orientation;
-  useEffect(() => {
-    if (pageOrientation && savedOrientation === pageOrientation) {
-      setPageOrientation(null);
-    }
-  }, [pageOrientation, savedOrientation]);
-  const currentOrientation: Orientation =
-    pageOrientation ?? savedOrientation ?? orientation;
-  const handleOrientationChange = async (next: Orientation) => {
-    setPageOrientation(next);
-    await onOrientationChange(next, { date, pageId });
-  };
+  // The interface is landscape-only, but a page saved in portrait keeps
+  // its stored direction: the editor remaps its content into landscape
+  // for display and back into the stored direction when saving.
+  const storedOrientation: Orientation = diaryQuery.data?.orientation ?? "landscape";
   // The open page may be a blank slot not saved yet (e.g. page 1 after it
   // was deleted while page 2 remains); show it in the list too.
   const displayPages = pages.some((pg) => pg.id === pageId)
     ? pages
     : [...pages, { id: pageId, seq: pageId === "1" ? 1 : 999 }].sort((a, b) => a.seq - b.seq);
+
+  // ---- Book-style page turning -------------------------------------------
+  // Neighbours are the saved pages in order; past either end of the book
+  // the next/previous calendar day opens as a fresh page, so flipping
+  // never dead-ends. Edge drags/taps, the chevrons under the page, the
+  // page chips, past-page chips, the date field, and arrow keys all
+  // turn the page with the same flip.
+  const [editorMode, setEditorMode] = useState<DiaryMode>("select");
+  const [flip, setFlip] = useState<{ dir: 1 | -1; phase: "out" | "in" } | null>(null);
+  const [dragX, setDragX] = useState(0);
+  const flipTimers = useRef<number[]>([]);
+  const edgeDrag = useRef<{
+    pointerId: number;
+    side: "left" | "right";
+    startX: number;
+    startY: number;
+    at: number;
+    moved: boolean;
+  } | null>(null);
+  useEffect(() => () => flipTimers.current.forEach((id) => window.clearTimeout(id)), []);
+
+  const ordered = state.diaryPages;
+  const currentIndex = ordered.findIndex((pg) => pg.date === date && pg.pageId === pageId);
+  const neighbour = (dir: 1 | -1): FlipTarget => {
+    if (currentIndex >= 0) {
+      const target = ordered[currentIndex + dir];
+      if (target) return { date: target.date, pageId: target.pageId };
+    } else {
+      // Blank slot: slot it between the saved pages around it.
+      const before = [...ordered].reverse().find((pg) => pg.date < date);
+      const after = ordered.find((pg) => pg.date > date);
+      const sameDay = ordered.filter((pg) => pg.date === date);
+      if (dir === -1) {
+        const prevSameDay = pageId === "1" ? undefined : sameDay[sameDay.length - 1];
+        const target = prevSameDay ?? before;
+        if (target) return { date: target.date, pageId: target.pageId };
+      } else {
+        const nextSameDay = pageId === "1" ? sameDay[0] : undefined;
+        const target = nextSameDay ?? after;
+        if (target) return { date: target.date, pageId: target.pageId };
+      }
+    }
+    return { date: shiftDateKey(date, dir), pageId: "1" };
+  };
+
+  const turnTo = (target: FlipTarget, dir: 1 | -1) => {
+    if (flip) return;
+    if (target.date === date && target.pageId === pageId) return;
+    setDragX(0);
+    setFlip({ dir, phase: "out" });
+    flipTimers.current.push(
+      window.setTimeout(() => {
+        selectDiaryPage(target.date, target.pageId);
+        setFlip({ dir, phase: "in" });
+        flipTimers.current.push(window.setTimeout(() => setFlip(null), 300));
+      }, 200),
+    );
+  };
+  const turn = (dir: 1 | -1) => turnTo(neighbour(dir), dir);
+
+  // Arrow keys turn pages too (not while typing).
+  const turnRef = useRef(turn);
+  turnRef.current = turn;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+      if (document.querySelector('[role="dialog"]:not([aria-hidden="true"])')) return;
+      turnRef.current(e.key === "ArrowRight" ? 1 : -1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const addPage = async () => {
     try {
       const result = await api.createDiaryPage({
         date,
         paper: diaryQuery.data?.paper,
-        orientation: currentOrientation,
+        orientation: "landscape",
       });
       await queryClient.invalidateQueries({ queryKey: ["state"] });
+      setFlip({ dir: 1, phase: "in" });
+      flipTimers.current.push(window.setTimeout(() => setFlip(null), 300));
       setPageId(result.pageId);
     } catch (e) {
       showNotice(errorMessage(e, lang, t, "pageSaveFailed"));
@@ -689,52 +750,164 @@ function DiaryTab({
     if (remaining.length > 0) setPageId(remaining[remaining.length - 1]!.id);
   };
 
+  // Flip transform: the page turns around its left (binder) edge.
+  const flipAngle = flip
+    ? flip.phase === "out"
+      ? flip.dir === 1
+        ? -72
+        : 16
+      : 0
+    : Math.max(-26, Math.min(16, dragX / 7));
+  const flipShift = flip
+    ? flip.phase === "out"
+      ? flip.dir === 1
+        ? -18
+        : 42
+      : 0
+    : dragX * 0.55;
+  const flipOpacity = flip && flip.phase === "out" ? 0.25 : 1;
+  const shade = Math.min(0.34, Math.abs(flipAngle) / 160 + Math.abs(dragX) / 900);
+
+  const edgeHandlers = (side: "left" | "right") => ({
+    onPointerDown: (e: ReactPointerEvent) => {
+      if (flip || editorMode !== "select") return;
+      edgeDrag.current = {
+        pointerId: e.pointerId,
+        side,
+        startX: e.clientX,
+        startY: e.clientY,
+        at: Date.now(),
+        moved: false,
+      };
+      e.currentTarget.setPointerCapture(e.pointerId);
+    },
+    onPointerMove: (e: ReactPointerEvent) => {
+      const drag = edgeDrag.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) drag.moved = true;
+      if (drag.moved) setDragX(Math.max(-190, Math.min(190, dx)));
+    },
+    onPointerUp: (e: ReactPointerEvent) => {
+      const drag = edgeDrag.current;
+      edgeDrag.current = null;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      const dx = e.clientX - drag.startX;
+      if (dx <= -64) turn(1);
+      else if (dx >= 64) turn(-1);
+      else if (!drag.moved && Date.now() - drag.at < 350) {
+        // A tap on the page edge turns it, like an e-book.
+        turn(drag.side === "right" ? 1 : -1);
+      } else {
+        setDragX(0);
+      }
+    },
+    onPointerCancel: () => {
+      edgeDrag.current = null;
+      setDragX(0);
+    },
+  });
+
   return (
-    <section
-      className={`mx-auto w-full transition-[max-width] duration-300 ${
-        currentOrientation === "portrait"
-          ? "max-w-[min(680px,calc((100dvh_-_330px)*0.714))] sm:max-w-[680px]"
-          : "max-w-[min(1120px,calc((100dvh_-_330px)*1.4))] sm:max-w-[1120px]"
-      }`}
-    >
-      {diaryQuery.isPending ? (
+    <section className="mx-auto w-full max-w-[min(1120px,calc((100dvh_-_330px)*1.4))] sm:max-w-[1120px]">
+      <div
+        className="relative [container-type:inline-size]"
+        style={{ perspective: "1600px" }}
+      >
         <div
-          className={`diary-paper ${paperClassName(DEFAULT_PAPER)} relative w-full overflow-hidden rounded-[3px] p-8 ${
-            currentOrientation === "portrait" ? "aspect-[5/7]" : "aspect-[7/5]"
-          }`}
+          className="relative"
+          style={{
+            // No transform at rest: a transformed ancestor would become
+            // the containing block for the editor's fixed floating menu.
+            transform:
+              flip || dragX !== 0
+                ? `translateX(${flipShift}px) rotateY(${flipAngle}deg)`
+                : undefined,
+            transformOrigin: "left center",
+            opacity: flipOpacity,
+            transition: dragX !== 0 ? "none" : "transform 280ms cubic-bezier(.22,.8,.3,1), opacity 280ms ease",
+          }}
         >
-          <p className="relative z-[2] text-sm font-semibold text-[var(--dim)]">{t("openingPage")}</p>
+          {diaryQuery.isPending ? (
+            <div
+              className={`diary-paper ${paperClassName(DEFAULT_PAPER)} relative aspect-[7/5] w-full overflow-hidden rounded-[3px] p-8`}
+            >
+              <p className="relative z-[2] text-sm font-semibold text-[var(--dim)]">{t("openingPage")}</p>
+            </div>
+          ) : diaryQuery.error ? (
+            <p role="alert" className="rounded-full bg-white/80 px-4 py-3 text-center text-sm text-[#e11d48] backdrop-blur">
+              {t("diaryLoadFailed")} {errorMessage(diaryQuery.error, lang, t, "diaryLoadFailed")}
+            </p>
+          ) : (
+            <DiaryEditor
+              key={`${date}-${pageId}-${syncEpoch}`}
+              state={state}
+              date={date}
+              pageId={pageId}
+              onDeletedPage={onDeletedPage}
+              setDate={(d) => turnTo({ date: d, pageId: "1" }, d >= date ? 1 : -1)}
+              entry={diaryQuery.data.entry}
+              paper={diaryQuery.data.paper}
+              showNotice={showNotice}
+              groups={groups}
+              storedOrientation={storedOrientation}
+              onModeChange={setEditorMode}
+              {...backgroundControls}
+            />
+          )}
+          {/* Turning shade sweeping across the paper. */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-[35] rounded-[3px]"
+            style={{
+              background:
+                "linear-gradient(to right, rgba(15,23,42,.55), rgba(15,23,42,0) 55%)",
+              opacity: shade,
+              transition: dragX !== 0 ? "none" : "opacity 280ms ease",
+            }}
+          />
         </div>
-      ) : diaryQuery.error ? (
-        <p role="alert" className="rounded-full bg-white/80 px-4 py-3 text-center text-sm text-[#e11d48] backdrop-blur">
-          {t("diaryLoadFailed")} {errorMessage(diaryQuery.error, lang, t, "diaryLoadFailed")}
-        </p>
-      ) : (
-        <DiaryEditor
-          key={`${date}-${pageId}-${syncEpoch}`}
-          state={state}
-          date={date}
-          pageId={pageId}
-          onDeletedPage={onDeletedPage}
-          setDate={setDate}
-          entry={diaryQuery.data.entry}
-          paper={diaryQuery.data.paper}
-          showNotice={showNotice}
-          groups={groups}
-          orientation={currentOrientation}
-          onOrientationChange={handleOrientationChange}
-          {...backgroundControls}
-        />
-      )}
+
+        {/* Edge strips: drag or tap to turn the page. Select mode only,
+            so drawing / text / sticker work near the edge is untouched. */}
+        {(["left", "right"] as const).map((side) => (
+          <div
+            key={side}
+            aria-hidden="true"
+            {...edgeHandlers(side)}
+            className={`absolute top-0 z-[36] h-[71.43cqw] max-h-full w-7 touch-pan-y ${
+              side === "left" ? "left-0" : "right-0"
+            } ${editorMode === "select" && !flip ? "" : "pointer-events-none"}`}
+          />
+        ))}
+      </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-1.5" role="group" aria-label={t("diaryPageLabel")}>
+        <button
+          type="button"
+          aria-label="Previous page"
+          title="Previous page"
+          onClick={() => turn(-1)}
+          className="flex h-9 w-9 items-center justify-center rounded-full border border-black/5 bg-white/65 text-[#14171d] backdrop-blur"
+        >
+          <ChevronLeft size={17} />
+        </button>
         {displayPages.map((pg, i) => (
           <button
             key={pg.id}
             type="button"
             aria-label={t("diaryPageNumber", { n: i + 1 })}
             aria-pressed={pg.id === pageId}
-            onClick={() => setPageId(pg.id)}
+            onClick={() =>
+              turnTo(
+                { date, pageId: pg.id },
+                displayPages.findIndex((x) => x.id === pg.id) >=
+                  displayPages.findIndex((x) => x.id === pageId)
+                  ? 1
+                  : -1,
+              )
+            }
             className={`flex h-9 min-w-9 items-center justify-center rounded-full border px-2 text-sm backdrop-blur ${
               pg.id === pageId
                 ? "border-[#14171d] bg-[#14171d] text-white"
@@ -753,6 +926,15 @@ function DiaryTab({
         >
           <Plus size={17} />
         </button>
+        <button
+          type="button"
+          aria-label="Next page"
+          title="Next page"
+          onClick={() => turn(1)}
+          className="flex h-9 w-9 items-center justify-center rounded-full border border-black/5 bg-white/65 text-[#14171d] backdrop-blur"
+        >
+          <ChevronRight size={17} />
+        </button>
       </div>
 
       {state.diaryPages.length > 0 && (
@@ -770,7 +952,12 @@ function DiaryTab({
                   key={`${pg.date}-${pg.pageId}`}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => selectDiaryPage(pg.date, pg.pageId)}
+                  onClick={() =>
+                    turnTo(
+                      { date: pg.date, pageId: pg.pageId },
+                      pg.date > date || (pg.date === date && number > 1) ? 1 : -1,
+                    )
+                  }
                   className={`rounded-full border px-3 py-1 text-sm backdrop-blur ${
                     active
                       ? "border-[#14171d] bg-[#14171d] text-white"
@@ -830,8 +1017,8 @@ function DiaryEditor({
   paper: initialPaper,
   showNotice,
   groups,
-  orientation,
-  onOrientationChange,
+  storedOrientation,
+  onModeChange,
   ...backgroundControls
 }: {
   state: State;
@@ -843,20 +1030,27 @@ function DiaryEditor({
   paper: DiaryPaper;
   showNotice: (msg: string) => void;
   groups: { id: string | number; name: string }[];
-  orientation: Orientation;
-  onOrientationChange: (orientation: Orientation) => Promise<void>;
+  // Direction this page was authored in. The interface is landscape-only;
+  // portrait pages are remapped for display and saved back as portrait,
+  // so their stored record is never rewritten by merely opening them.
+  storedOrientation: Orientation;
+  onModeChange: (mode: DiaryMode) => void;
 } & BackgroundControls) {
+  const orientation: Orientation = "landscape";
   const { lang, t } = useLanguage();
   const queryClient = useQueryClient();
   const [paper, setPaper] = useState<DiaryPaper>(initialPaper);
   const paperRequest = useRef(0);
   // Content coordinates are stored in the orientation they were authored
-  // in; remap them into the current page orientation with one uniform
-  // scale so proportions survive direction changes.
+  // in; remap them into the landscape interface with one uniform scale
+  // so proportions survive.
   const [initialContent] = useState(() => diaryEntryContent(entry, orientation));
   const [doodle, setDoodle] = useState<Stroke[]>(initialContent.doodle);
   const [items, setItems] = useState<PlacedItem[]>(initialContent.items);
   const [mode, setMode] = useState<DiaryMode>("select");
+  useEffect(() => {
+    onModeChange(mode);
+  }, [mode, onModeChange]);
   const [editingUid, setEditingUid] = useState<string | null>(null);
   const pageTapRef = useRef<{ x: number; y: number; at: number } | null>(null);
   const [pageWidth, setPageWidth] = useState(0);
@@ -923,10 +1117,6 @@ function DiaryEditor({
   const [stickerDrawerOpen, setStickerDrawerOpen] = useState(false);
   const revisionRef = useRef(0);
   const writeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
-  const orientationRef = useRef(orientation);
-  const initialMismatchRef = useRef(
-    entry !== null && entry.orientation !== orientation,
-  );
 
   const markDirty = () => {
     revisionRef.current += 1;
@@ -937,42 +1127,24 @@ function DiaryEditor({
     writeQueueRef.current = run.catch(() => undefined);
     return run;
   };
-  const diaryPayload = (
-    nextDoodle: Stroke[],
-    nextItems: PlacedItem[],
-    nextOrientation: Orientation,
-  ) => ({
-    date,
-    pageId,
-    title: "",
-    titleVisible: false,
-    body: "",
-    mood: entry?.mood ?? "",
-    doodle: nextDoodle,
-    items: nextItems.filter((i) => i.kind !== "text" || (i.text ?? "").trim()),
-    orientation: nextOrientation,
-  });
-  // Orientation remaps persist themselves (including any unsaved edits),
-  // so a reload never re-interprets coordinates in the wrong direction.
-  const autoPersist = async (
-    nextDoodle: Stroke[],
-    nextItems: PlacedItem[],
-    nextOrientation: Orientation,
-  ) => {
-    const payload = diaryPayload(nextDoodle, nextItems, nextOrientation);
-    if (!entry && payload.doodle.length === 0 && payload.items.length === 0) {
-      return;
-    }
-    const revision = revisionRef.current;
-    try {
-      await enqueueWrite(() => api.saveDiary(payload));
-      if (revisionRef.current === revision) setDirty(false);
-      await queryClient.invalidateQueries({ queryKey: ["state"] });
-      await queryClient.invalidateQueries({ queryKey: ["diary", date] });
-    } catch (e) {
-      setDirty(true);
-      showNotice(errorMessage(e, lang, t, "pageSaveFailed"));
-    }
+  const diaryPayload = (nextDoodle: Stroke[], nextItems: PlacedItem[]) => {
+    const stored = transformDiaryContent(
+      nextDoodle,
+      nextItems,
+      "landscape",
+      storedOrientation,
+    );
+    return {
+      date,
+      pageId,
+      title: "",
+      titleVisible: false,
+      body: "",
+      mood: entry?.mood ?? "",
+      doodle: stored.doodle,
+      items: stored.items.filter((i) => i.kind !== "text" || (i.text ?? "").trim()),
+      orientation: storedOrientation,
+    };
   };
   const changePaper = async (next: DiaryPaper) => {
     const request = ++paperRequest.current;
@@ -1010,32 +1182,12 @@ function DiaryEditor({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => {
-    if (!initialMismatchRef.current) return;
-    initialMismatchRef.current = false;
-    void autoPersist(initialContent.doodle, initialContent.items, orientation);
-    // Mount-only: persist the load-time remap once.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  useEffect(() => {
-    const prev = orientationRef.current;
-    if (prev === orientation) return;
-    orientationRef.current = orientation;
-    const next = transformDiaryContent(doodle, items, prev, orientation);
-    setDoodle(next.doodle);
-    setItems(next.items);
-    void autoPersist(next.doodle, next.items, orientation);
-    // Only the direction change triggers this; doodle/items are read from
-    // the render in which the direction flipped.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orientation]);
-
   const entryExistsRef = useRef(entry !== null);
   const save = useMutation({
     mutationFn: () => {
       const revision = revisionRef.current;
       return enqueueWrite(() =>
-        api.saveDiary(diaryPayload(doodle, items, orientation)),
+        api.saveDiary(diaryPayload(doodle, items)),
       ).then((result) => ({ result, revision }));
     },
     onSuccess: async ({ revision }) => {
@@ -1071,9 +1223,9 @@ function DiaryEditor({
   // Autosave: edits persist on their own shortly after they settle, and
   // flush immediately on unmount, so switching tabs (or dates) without
   // pressing save never loses work.
-  const latestContentRef = useRef({ doodle, items, orientation, dirty });
+  const latestContentRef = useRef({ doodle, items, dirty });
   useEffect(() => {
-    latestContentRef.current = { doodle, items, orientation, dirty };
+    latestContentRef.current = { doodle, items, dirty };
     if (entry) entryExistsRef.current = true;
   });
   const autosaveRetriesRef = useRef(0);
@@ -1081,7 +1233,7 @@ function DiaryEditor({
   runAutosaveRef.current = async () => {
     const snap = latestContentRef.current;
     if (!snap.dirty) return;
-    const payload = diaryPayload(snap.doodle, snap.items, snap.orientation);
+    const payload = diaryPayload(snap.doodle, snap.items);
     if (!entryExistsRef.current && payload.doodle.length === 0 && payload.items.length === 0) {
       setDirty(false);
       return;
@@ -1541,8 +1693,6 @@ function DiaryEditor({
         pageRef={pageRef}
         paper={paper}
         onPaperChange={changePaper}
-        orientation={orientation}
-        onOrientationChange={onOrientationChange}
         pen={{
           color,
           setColor,
@@ -1563,7 +1713,7 @@ function DiaryEditor({
 
       <div
         ref={viewportRef}
-        className={`relative w-full overflow-hidden rounded-[3px] ${orientation === "portrait" ? "aspect-[5/7]" : "aspect-[7/5]"}`}
+        className="relative aspect-[7/5] w-full overflow-hidden rounded-[3px]"
         style={{ touchAction: view.scale > 1 ? "none" : undefined }}
         onPointerDownCapture={(e) => {
           viewPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -2482,7 +2632,7 @@ function clampMenuPosition(x: number, y: number, collapsed = false) {
   // Reserve the menu's own height plus a margin so it never slides
   // under the bottom tab bar; a collapsed menu is far shorter, so it
   // may sit lower (expanding re-clamps it back into view).
-  const reservedHeight = collapsed ? 112 : 466;
+  const reservedHeight = collapsed ? 112 : 420;
   return {
     x: Math.min(Math.max(8, x), Math.max(8, window.innerWidth - 66)),
     y: Math.min(Math.max(72, y), Math.max(72, window.innerHeight - reservedHeight)),
@@ -2496,8 +2646,6 @@ function DiaryFloatingMenu({
   pageRef,
   paper,
   onPaperChange,
-  orientation,
-  onOrientationChange,
   pen,
   background,
   backgroundSaving,
@@ -2512,8 +2660,6 @@ function DiaryFloatingMenu({
   pageRef: RefObject<HTMLDivElement | null>;
   paper: DiaryPaper;
   onPaperChange: (paper: DiaryPaper) => Promise<void>;
-  orientation: Orientation;
-  onOrientationChange: (orientation: Orientation) => Promise<void>;
   pen: {
     color: string;
     setColor: (c: string) => void;
@@ -2812,22 +2958,6 @@ function DiaryFloatingMenu({
             ))}
 
             <div aria-hidden="true" className="my-0.5 w-6 border-t border-black/10" />
-            <button
-              type="button"
-              aria-label={t("pageDirection")}
-              aria-pressed={orientation === "portrait"}
-              onClick={() => {
-                setPanel(null);
-                void onOrientationChange(orientation === "portrait" ? "landscape" : "portrait");
-              }}
-              className="flex h-11 w-12 items-center justify-center rounded-full text-[#5f6875] transition hover:bg-black/5"
-            >
-              {orientation === "portrait" ? (
-                <RectangleVertical size={20} />
-              ) : (
-                <RectangleHorizontal size={20} />
-              )}
-            </button>
             <button
               type="button"
               aria-label={t("paperSettings")}

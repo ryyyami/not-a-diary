@@ -430,10 +430,14 @@ export const api = {
     // No saved page yet: the blank page on screen is page 1, so the new
     // page is page 2 (page 1 is created empty; unsaved edits flush over it).
     if (existing.length === 0) {
-      db.diary[args.date] = { date: args.date, pageId: "1", pageSeq: 1, title: "", titleVisible: false, body: "", mood: "", doodle: [] as Stroke[], items: [] as PlacedItem[], orientation: args.orientation ?? db.settings.orientation };
+      // Page 1 may already carry a stored direction (e.g. portrait from
+      // before the landscape-only interface); adding a page must not
+      // rewrite it. Only the new page starts landscape.
+      const firstOrientation = db.orientations?.[args.date] ?? args.orientation ?? db.settings.orientation;
+      db.diary[args.date] = { date: args.date, pageId: "1", pageSeq: 1, title: "", titleVisible: false, body: "", mood: "", doodle: [] as Stroke[], items: [] as PlacedItem[], orientation: firstOrientation };
       if (args.paper) db.papers[args.date] = { ...args.paper, color: args.paper.color.toLowerCase(), accentColor: args.paper.accentColor.toLowerCase() };
       db.orientations ??= {};
-      db.orientations[args.date] = args.orientation ?? db.settings.orientation;
+      db.orientations[args.date] = firstOrientation;
     }
     const seq = Math.max(...diaryPagesOf(db, args.date).map((p) => p.seq)) + 1;
     const pageId = `p${nextId(db, "diaryPage")}`;
