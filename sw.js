@@ -1,5 +1,5 @@
 // App-shell cache for home-screen use. Bump VERSION on each release.
-const VERSION = "not-a-diary-v34";
+const VERSION = "not-a-diary-v35";
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(["./", "./manifest.webmanifest"])).then(() => self.skipWaiting()));
 });
