@@ -105,8 +105,8 @@ Deno.serve(async (req) => {
   const prompt = [
     "너는 디자인 아이디어 아카이브를 정리하는 도우미야.",
     "아래 메모와 이미지를 보고 JSON만 출력해. 다른 설명은 쓰지 마.",
-    '형식: {"title":"짧은 제목","summary":"2-3문장 요약","tags":["태그",...],"palette":["#rrggbb",...],"usePoint":"활용 포인트 한 문장"}',
-    "규칙: title은 30자 이내. tags는 3-6개, 한국어 또는 영어 단어. palette는 이미지/메모에서 뽑은 대표 색 3-5개 hex. usePoint는 카페/다이어리/디자인 작업에 어떻게 쓸지 구체적으로.",
+    '형식: {"title":"short english title","summary":"2-3문장 요약","tags":["태그",...],"palette":["#rrggbb",...],"usePoint":"활용 포인트 한 문장"}',
+    "규칙: title은 핵심만 담은 짧은 영어 제목으로, 2-5단어·24자 이내, 영어만 사용하고 한국어는 넣지 마. 문장형 설명이 아니라 키워드형으로. 예: \"checker tape mood\", \"pink star stickers\". summary와 usePoint는 한국어 유지. tags는 3-6개, 한국어 또는 영어 단어. palette는 이미지/메모에서 뽑은 대표 색 3-5개 hex. usePoint는 카페/다이어리/디자인 작업에 어떻게 쓸지 구체적으로.",
     body.sourceLabel ? `출처: ${String(body.sourceLabel).slice(0, 200)}` : "",
     body.sourceUrl ? `원본 링크: ${String(body.sourceUrl).slice(0, 500)}` : "",
     memo ? `메모:\n${memo}` : "메모 없음 (이미지만 있음)",
@@ -177,7 +177,7 @@ Deno.serve(async (req) => {
   const list = (v: unknown, max: number) =>
     (Array.isArray(v) ? v : []).map((x) => str(x, 40)).filter(Boolean).slice(0, max);
   return json({
-    title: str(parsed.title, 60),
+    title: str(parsed.title, 32),
     summary: str(parsed.summary, 600),
     tags: list(parsed.tags, 6),
     palette: list(parsed.palette, 5).filter((h) => /^#[0-9a-fA-F]{6}$/.test(h)),

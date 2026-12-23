@@ -353,7 +353,7 @@ export function GroupTab({
       </div>
 
       {data.groups.length > 0 && (
-        <div className="mt-6 grid grid-cols-1 gap-x-5 gap-y-7 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="mt-6 grid grid-cols-2 gap-x-3.5 gap-y-5 sm:grid-cols-3 xl:grid-cols-4">
           {data.groups.map((group: any) => (
             <GroupFolder
               key={group.id}
@@ -400,15 +400,15 @@ function GroupFolder({ group, onOpen }: { group: Group; onOpen: () => void }) {
         type="button"
         aria-label={t("openGroup", { group: group.name })}
         onClick={onOpen}
-        className="relative block aspect-[5/4] w-full text-left drop-shadow-[0_14px_22px_rgba(15,23,42,0.22)] transition hover:-translate-y-0.5"
+        className="relative block aspect-[5/4] w-full text-left drop-shadow-[0_8px_12px_rgba(15,23,42,0.20)] transition hover:-translate-y-0.5"
       >
         <FolderVisual color={group.folderColor} coverUrl={cover} />
       </button>
-      <div className="mt-2.5 flex items-baseline justify-between gap-3 px-1">
-        <p className="min-w-0 font-typewriter text-[15px] leading-snug text-[var(--text)]">
+      <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 px-0.5">
+        <p className="min-w-0 font-typewriter text-[13px] leading-snug text-[var(--text)]">
           {group.name}
         </p>
-        <p className="shrink-0 font-typewriter text-[11px] tracking-wider text-[var(--dim)]">
+        <p className="shrink-0 font-typewriter text-[10px] tracking-wider text-[var(--dim)]">
           {dateText}
         </p>
       </div>
