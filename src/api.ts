@@ -20,12 +20,13 @@ interface Db {
   polaroids: any[]; stickers: any[]; stamps: any[];
   ideas: { id:number; title:string; memo:string; source:"kakao"|"reels"|"other"; sourceUrl:string; sourceLabel:string; folderColor:string; imageUrls:string[]; summary:string; tags:string[]; palette:string[]; usePoint:string; aiStatus:"none"|"done"|"failed"; aiError?:string; createdAt:string }[];
   diary: Record<string, any>; papers: Record<string, Paper>;
+  orientations: Record<string, "landscape" | "portrait">;
   settings: { background: { color: string; imageUrl: string | null }; tabBackgrounds: { sticker: string; idea: string; group: string }; orientation: "landscape" | "portrait" };
   profile: { nickname: string; personalCode: string };
   groups: { id:number; name:string; inviteCode:string; folderColor:string; createdAt:string; members:{id:number;nickname:string;personalCode:string;pending:boolean;joinedAt:string}[]; posts:{id:number;imageUrl:string;caption:string;authorName:string;mine:boolean;createdAt:string}[] }[];
 }
 const emptyDb = (): Db => ({
-  seq: {}, polaroids: [], stickers: [], stamps: [], ideas: [], diary: {}, papers: {},
+  seq: {}, polaroids: [], stickers: [], stamps: [], ideas: [], diary: {}, papers: {}, orientations: {},
   settings: { background: { color: "#e9edf3", imageUrl: null }, tabBackgrounds: { sticker: "#e9edf3", idea: "#e9edf3", group: "#e9edf3" }, orientation: "landscape" },
   profile: { nickname: "", personalCode: "" }, groups: [],
 });
@@ -35,6 +36,25 @@ const emptyDb = (): Db => ({
 function stripOriginals(db: Db): Db {
   for (const item of [...(db.polaroids ?? []), ...(db.stamps ?? [])]) {
     if (item && typeof item === "object") { delete item.originalUrl; delete item.originalName; }
+  }
+  return db;
+}
+
+// Orientation is per diary page. Older builds kept one global direction
+// and stamped it on entries at save time; entries without one inherit
+// the current global direction once, then keep their own forever.
+function normalizeDb(db: Db): Db {
+  stripOriginals(db);
+  db.orientations ??= {};
+  if (db.settings.orientation !== "portrait" && db.settings.orientation !== "landscape") {
+    db.settings.orientation = "landscape";
+  }
+  for (const [key, entry] of Object.entries(db.diary ?? {})) {
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.orientation !== "portrait" && entry.orientation !== "landscape") {
+      entry.orientation = db.orientations[key] ?? db.settings.orientation;
+    }
+    db.orientations[key] ??= entry.orientation;
   }
   return db;
 }
@@ -66,7 +86,7 @@ async function load(): Promise<Db> {
       req.onsuccess = () => resolve(req.result as string | undefined);
       req.onerror = () => reject(req.error);
     });
-    cache = raw ? stripOriginals({ ...emptyDb(), ...JSON.parse(raw) } as Db) : emptyDb();
+    cache = raw ? normalizeDb({ ...emptyDb(), ...JSON.parse(raw) } as Db) : emptyDb();
   } catch { cache = emptyDb(); }
   return cache;
 }
@@ -161,7 +181,7 @@ export async function syncAfterSignIn(): Promise<"uploaded" | "downloaded" | "sk
       const pushed = await pushToServer(true);
       return pushed === "ok" ? "uploaded" : "error";
     }
-    cache = stripOriginals({ ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups });
+    cache = normalizeDb({ ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups });
     session.saveSyncedAt(remote.updatedAt);
     suppressPush = true;
     try { await save(); } finally { suppressPush = false; }
@@ -178,7 +198,7 @@ export async function resolveSyncConflict(mode: "overwrite" | "download"): Promi
   try {
     const db = await load();
     const remote = await rpc<{ data: Record<string, unknown>; updatedAt: string }>("get_my_data", { p_token: session.token });
-    cache = stripOriginals({ ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups });
+    cache = normalizeDb({ ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups });
     session.saveSyncedAt(remote.updatedAt);
     suppressPush = true;
     try { await save(); } finally { suppressPush = false; }
@@ -207,7 +227,7 @@ export async function pullFromServer(): Promise<"updated" | "unchanged" | "busy"
       try { window.dispatchEvent(new Event("not-a-diary-sync-conflict")); } catch { /* ignore */ }
       return "conflict";
     }
-    cache = stripOriginals({ ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups });
+    cache = normalizeDb({ ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups });
     session.saveSyncedAt(remote.updatedAt);
     suppressPush = true;
     try { await save(); } finally { suppressPush = false; }
@@ -317,8 +337,16 @@ export const api = {
     await save();
     return { tabBackgrounds: { ...db.settings.tabBackgrounds } };
   },
-  async updateOrientation(args: { orientation: "landscape" | "portrait" }) {
-    const db = await load(); db.settings.orientation = args.orientation; await save();
+  async updateOrientation(args: { orientation: "landscape" | "portrait"; date?: string; pageId?: string }) {
+    const db = await load();
+    // Global value is only the default for brand-new pages; the page
+    // being toggled keeps its own direction in the orientations map.
+    db.settings.orientation = args.orientation;
+    if (args.date) {
+      db.orientations ??= {};
+      db.orientations[diaryKey(args.date, args.pageId)] = args.orientation;
+    }
+    await save();
     return { orientation: args.orientation };
   },
   async addPolaroid(args: { image: ImageInput; baseImage?: ImageInput; filter?: string; grain?: number; caption?: string; date?: string; size?: "mini" | "square" | "wide" }) {
@@ -392,6 +420,7 @@ export const api = {
     return {
       entry: (db.diary[key] ?? null) as null | { date: string; pageId?: string; pageSeq?: number; title: string; titleVisible: boolean; body: string; mood: string; doodle: Stroke[]; items: PlacedItem[]; orientation: "landscape" | "portrait" },
       paper: db.papers[key] ?? DEFAULT_PAPER,
+      orientation: (db.orientations?.[key] ?? db.diary[key]?.orientation ?? db.settings.orientation) as "landscape" | "portrait",
       pages: diaryPagesOf(db, args.date),
     };
   },
@@ -401,15 +430,19 @@ export const api = {
     // No saved page yet: the blank page on screen is page 1, so the new
     // page is page 2 (page 1 is created empty; unsaved edits flush over it).
     if (existing.length === 0) {
-      db.diary[args.date] = { date: args.date, pageId: "1", pageSeq: 1, title: "", titleVisible: false, body: "", mood: "", doodle: [] as Stroke[], items: [] as PlacedItem[], orientation: args.orientation ?? "landscape" };
+      db.diary[args.date] = { date: args.date, pageId: "1", pageSeq: 1, title: "", titleVisible: false, body: "", mood: "", doodle: [] as Stroke[], items: [] as PlacedItem[], orientation: args.orientation ?? db.settings.orientation };
       if (args.paper) db.papers[args.date] = { ...args.paper, color: args.paper.color.toLowerCase(), accentColor: args.paper.accentColor.toLowerCase() };
+      db.orientations ??= {};
+      db.orientations[args.date] = args.orientation ?? db.settings.orientation;
     }
     const seq = Math.max(...diaryPagesOf(db, args.date).map((p) => p.seq)) + 1;
     const pageId = `p${nextId(db, "diaryPage")}`;
     const key = diaryKey(args.date, pageId);
     if (!db.diary[key]) {
-      db.diary[key] = { date: args.date, pageId, pageSeq: seq, title: "", titleVisible: false, body: "", mood: "", doodle: [] as Stroke[], items: [] as PlacedItem[], orientation: args.orientation ?? "landscape" };
+      db.diary[key] = { date: args.date, pageId, pageSeq: seq, title: "", titleVisible: false, body: "", mood: "", doodle: [] as Stroke[], items: [] as PlacedItem[], orientation: args.orientation ?? db.settings.orientation };
       if (args.paper) db.papers[key] = { ...args.paper, color: args.paper.color.toLowerCase(), accentColor: args.paper.accentColor.toLowerCase() };
+      db.orientations ??= {};
+      db.orientations[key] = args.orientation ?? db.settings.orientation;
       await save();
     }
     return { pageId, pages: diaryPagesOf(db, args.date) };
@@ -426,12 +459,15 @@ export const api = {
     const seq = prev?.pageSeq ?? (diaryPagesOf(db, args.date).length
       ? Math.max(...diaryPagesOf(db, args.date).map((p) => p.seq)) + (args.pageId && args.pageId !== "1" ? 1 : 0)
       : 1);
-    db.diary[key] = { date: args.date, pageId: args.pageId ?? "1", pageSeq: seq, title: titleVisible ? args.title : "", titleVisible, body: args.body, mood: args.mood, doodle: args.doodle, items: args.items.map((it) => ({ text: "", fontSize: 0.03, font: "gaegu" as const, align: "left" as const, ...it })), orientation: args.orientation ?? "landscape" };
+    const orientation = args.orientation ?? prev?.orientation ?? db.orientations?.[key] ?? db.settings.orientation;
+    db.diary[key] = { date: args.date, pageId: args.pageId ?? "1", pageSeq: seq, title: titleVisible ? args.title : "", titleVisible, body: args.body, mood: args.mood, doodle: args.doodle, items: args.items.map((it) => ({ text: "", fontSize: 0.03, font: "gaegu" as const, align: "left" as const, ...it })), orientation };
+    db.orientations ??= {};
+    db.orientations[key] = orientation;
     await save(); return { ok: true as const };
   },
   async deleteDiary(args: { date: string; pageId?: string }) {
     const db = await load(); const key = diaryKey(args.date, args.pageId);
-    delete db.diary[key]; delete db.papers[key]; await save();
+    delete db.diary[key]; delete db.papers[key]; if (db.orientations) delete db.orientations[key]; await save();
     return { ok: true as const, pages: diaryPagesOf(db, args.date) };
   },
   async addIdea(args: { memo?: string; source?: "kakao" | "reels" | "other"; sourceUrl?: string; sourceLabel?: string; images?: ImageInput[]; organize?: boolean }) {

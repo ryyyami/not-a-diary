@@ -352,13 +352,18 @@ export function App() {
     }
   };
 
+  // Global orientation is only the default for brand-new pages; each
+  // saved page keeps its own direction (see DiaryTab).
   const orientation: Orientation = state?.orientation ?? "landscape";
-  const changeOrientation = async (next: Orientation) => {
+  const changeOrientation = async (
+    next: Orientation,
+    target?: { date: string; pageId: string },
+  ) => {
     queryClient.setQueryData<State>(["state"], (old) =>
       old ? { ...old, orientation: next } : old,
     );
     try {
-      await api.updateOrientation({ orientation: next });
+      await api.updateOrientation({ orientation: next, date: target?.date, pageId: target?.pageId });
     } catch (e) {
       await queryClient.invalidateQueries({ queryKey: ["state"] });
       showNotice(errorMessage(e, lang, t, "orientationFailed"));
@@ -383,13 +388,13 @@ export function App() {
 
   const addToDiary = async (kind: "polaroid" | "sticker" | "stamp", refId: number, aspect: number) => {
     try {
-      const { entry } = await api.getDiary({ date, pageId });
+      const { entry, orientation: pageOrientation } = await api.getDiary({ date, pageId });
       const remapped = entry
         ? transformDiaryContent(
             entry.doodle as Stroke[],
             entry.items as PlacedItem[],
-            entry.orientation,
-            orientation,
+            entry.orientation ?? pageOrientation,
+            pageOrientation,
           )
         : { doodle: [] as Stroke[], items: [] as PlacedItem[] };
       const items: PlacedItem[] = [...remapped.items];
@@ -412,7 +417,7 @@ export function App() {
         mood: entry?.mood ?? "",
         doodle: remapped.doodle,
         items,
-        orientation,
+        orientation: pageOrientation,
       });
       await Promise.all([
         queryClient.fetchQuery({
@@ -630,7 +635,10 @@ function DiaryTab({
   showNotice: (msg: string) => void;
   groups: { id: string | number; name: string }[];
   orientation: Orientation;
-  onOrientationChange: (orientation: Orientation) => Promise<void>;
+  onOrientationChange: (
+    orientation: Orientation,
+    target?: { date: string; pageId: string },
+  ) => Promise<void>;
 } & BackgroundControls) {
   const { lang, t } = useLanguage();
   const queryClient = useQueryClient();
@@ -639,6 +647,25 @@ function DiaryTab({
     queryFn: () => api.getDiary({ date, pageId }),
   });
   const pages = diaryQuery.data?.pages ?? [];
+  // Direction belongs to the page, not the app: a saved page opens in
+  // its own orientation, and toggling only affects this page (plus the
+  // default new pages start from). `orientation` prop is that default.
+  const [pageOrientation, setPageOrientation] = useState<Orientation | null>(null);
+  useEffect(() => {
+    setPageOrientation(null);
+  }, [date, pageId, syncEpoch]);
+  const savedOrientation = diaryQuery.data?.orientation;
+  useEffect(() => {
+    if (pageOrientation && savedOrientation === pageOrientation) {
+      setPageOrientation(null);
+    }
+  }, [pageOrientation, savedOrientation]);
+  const currentOrientation: Orientation =
+    pageOrientation ?? savedOrientation ?? orientation;
+  const handleOrientationChange = async (next: Orientation) => {
+    setPageOrientation(next);
+    await onOrientationChange(next, { date, pageId });
+  };
   // The open page may be a blank slot not saved yet (e.g. page 1 after it
   // was deleted while page 2 remains); show it in the list too.
   const displayPages = pages.some((pg) => pg.id === pageId)
@@ -649,7 +676,7 @@ function DiaryTab({
       const result = await api.createDiaryPage({
         date,
         paper: diaryQuery.data?.paper,
-        orientation,
+        orientation: currentOrientation,
       });
       await queryClient.invalidateQueries({ queryKey: ["state"] });
       setPageId(result.pageId);
@@ -665,7 +692,7 @@ function DiaryTab({
   return (
     <section
       className={`mx-auto w-full transition-[max-width] duration-300 ${
-        orientation === "portrait"
+        currentOrientation === "portrait"
           ? "max-w-[min(680px,calc((100dvh_-_330px)*0.714))] sm:max-w-[680px]"
           : "max-w-[min(1120px,calc((100dvh_-_330px)*1.4))] sm:max-w-[1120px]"
       }`}
@@ -673,7 +700,7 @@ function DiaryTab({
       {diaryQuery.isPending ? (
         <div
           className={`diary-paper ${paperClassName(DEFAULT_PAPER)} relative w-full overflow-hidden rounded-[3px] p-8 ${
-            orientation === "portrait" ? "aspect-[5/7]" : "aspect-[7/5]"
+            currentOrientation === "portrait" ? "aspect-[5/7]" : "aspect-[7/5]"
           }`}
         >
           <p className="relative z-[2] text-sm font-semibold text-[var(--dim)]">{t("openingPage")}</p>
@@ -694,8 +721,8 @@ function DiaryTab({
           paper={diaryQuery.data.paper}
           showNotice={showNotice}
           groups={groups}
-          orientation={orientation}
-          onOrientationChange={onOrientationChange}
+          orientation={currentOrientation}
+          onOrientationChange={handleOrientationChange}
           {...backgroundControls}
         />
       )}
