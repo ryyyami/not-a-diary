@@ -11,7 +11,7 @@
 // SUPABASE_URL / service role 키는 Supabase가 자동으로 넣어줍니다.
 //
 // 배포: 대시보드 → Edge Functions → Deploy a new function → Via Editor
-//       이름 organize-idea, 이 파일 전체 붙여넣기 → Deploy.
+//       이름 dynamic-service, 이 파일 전체 붙여넣기 → Deploy.
 //       함수 설정에서 Verify JWT는 꺼주세요 (앱 토큰을 이 함수가 직접 검증합니다).
 
 const cors = {

@@ -1,6 +1,6 @@
 # not a diary 아이디어 AI 정리 켜는 법
 
-구조: 앱 → Supabase Edge Function(`organize-idea`) → Gemini.
+구조: 앱 → Supabase Edge Function(`dynamic-service`) → Gemini.
 AI 키는 Edge Function secret에만 있고 앱 코드에는 없습니다.
 관리자(`is_admin=true`, Ryangki) 로그인 토큰일 때만 서버가 호출을 허용합니다.
 함수/키가 없으면 앱은 지금까지처럼 수동 저장만 됩니다 (AI 체크 실패해도 저장은 유지).
@@ -26,8 +26,8 @@ AI 키는 Edge Function secret에만 있고 앱 코드에는 없습니다.
 ## 3. Edge Function 배포 (복붙으로 가능)
 
 1. 왼쪽 **Edge Functions** → **Deploy a new function** → **Via Editor**
-2. Function name: `organize-idea` (정확히 이 이름)
-3. 기본 템플릿 코드를 지우고, `supabase/functions/organize-idea/index.ts`
+2. Function name: `dynamic-service` (정확히 이 이름)
+3. 기본 템플릿 코드를 지우고, `supabase/functions/dynamic-service/index.ts`
    파일 내용 전체를 붙여넣기
 4. **Deploy function** 클릭 → 성공 메시지 확인
 5. 배포된 함수 → **Settings** (또는 Details)에서 **Verify JWT**를 **끄기**
@@ -49,7 +49,7 @@ update public.profiles set is_admin = true
 2. 아이디어 탭에서 메모/이미지 넣고 **AI 체크 켜고** 저장
 3. 폴더 카드에 제목/요약/태그/팔레트/활용 포인트가 채워지면 성공
 4. 실패하면 카드는 수동 저장 상태로 남고, 카드 안 AI 다시 버튼으로 재시도할 수 있습니다.
-   그래도 안 되면 Edge Functions → organize-idea → Logs에서 오류를 확인해 주세요.
+   그래도 안 되면 Edge Functions → dynamic-service → Logs에서 오류를 확인해 주세요.
 
 ## 알아둘 것
 
