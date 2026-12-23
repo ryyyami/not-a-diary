@@ -235,7 +235,7 @@ export function PolaroidTab({
     try {
       const [aw, ah] = POLAROID_SIZES[args.size].imageAspect.split("/").map(Number);
       const image = await applyPolaroidFilter(current, args.filter, args.adjust, (aw ?? 1) / (ah ?? 1));
-      const { id } = await api.addPolaroid({ image, original: current.original, caption: "", size: args.size });
+      const { id } = await api.addPolaroid({ image, caption: "", size: args.size });
       await api.updatePolaroid({
         id,
         caption: args.caption,
@@ -687,7 +687,6 @@ function PolaroidCreationEditor({
               const canvas = await renderPolaroidExport({
                 id: 0, imageUrl: `data:${filtered.mimeType};base64,${filtered.dataBase64}`,
                 caption, date, doodle, rotation: 0, size, createdAt: "",
-                originalUrl: null, originalName: null,
               } as Polaroid);
               const r = await shareCanvasImage(canvas, "polaroid.jpg");
               showNotice(r === "shared" ? t("finishedShared") : t("finishedDownloaded"));
@@ -873,19 +872,6 @@ function PolaroidEditor({
         >
           <Share2 size={18} /> {exporting ? t("making") : t("finishedImage")}
         </button>
-        {polaroid.originalUrl && (
-          <button
-            type="button"
-            onClick={() => {
-              void shareOriginalPhoto({ dataUrl: polaroid.originalUrl, name: polaroid.originalName ?? undefined })
-                .then((r) => showNotice(r === "shared" ? t("originalShared") : t("originalDownloaded")))
-                .catch(() => showNotice(t("genericError")));
-            }}
-            className="flex items-center gap-1.5 rounded-full bg-white px-4 py-2.5 font-hand text-xl shadow-sm ring-1 ring-black/10"
-          >
-            <Download size={18} /> {t("saveOriginal")}
-          </button>
-        )}
         {confirmDelete ? (
           <button
             type="button"

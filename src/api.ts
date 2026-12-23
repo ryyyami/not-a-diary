@@ -10,7 +10,6 @@ import { rpc, serverEnabled, session } from "./supabase";
 import { organizeWithAi } from "./ai";
 
 type ImageInput = { dataBase64: string; mimeType: string };
-type OriginalInput = ImageInput & { name?: string };
 type Stroke = { color: string; width: number; erase: boolean; brush?: "pen" | "glow" | "wobble" | "crayon"; points: [number, number][] };
 type PlacedItem = { uid: string; kind: "polaroid" | "sticker" | "stamp" | "text"; refId: number; x: number; y: number; scale: number; rotation: number; aspect: number; text?: string; fontSize?: number; font?: "gaegu" | "melody" | "jua" | "batang" | "sans"; align?: "left" | "center" | "right" };
 type Paper = { type: "grid" | "crumpled" | "plain" | "color" | "pattern"; color: string; accentColor: string; pattern: "dots" | "checker" | "stripes" | "stars" };
@@ -30,6 +29,15 @@ const emptyDb = (): Db => ({
   settings: { background: { color: "#e9edf3", imageUrl: null }, tabBackgrounds: { sticker: "#e9edf3", idea: "#e9edf3", group: "#e9edf3" }, orientation: "landscape" },
   profile: { nickname: "", personalCode: "" }, groups: [],
 });
+
+// Originals are only offered right after capture and are never persisted:
+// strip any stored by an older build so they leave local storage and sync.
+function stripOriginals(db: Db): Db {
+  for (const item of [...(db.polaroids ?? []), ...(db.stamps ?? [])]) {
+    if (item && typeof item === "object") { delete item.originalUrl; delete item.originalName; }
+  }
+  return db;
+}
 
 let cache: Db | null = null;
 let writeChain: Promise<unknown> = Promise.resolve();
@@ -58,7 +66,7 @@ async function load(): Promise<Db> {
       req.onsuccess = () => resolve(req.result as string | undefined);
       req.onerror = () => reject(req.error);
     });
-    cache = raw ? ({ ...emptyDb(), ...JSON.parse(raw) } as Db) : emptyDb();
+    cache = raw ? stripOriginals({ ...emptyDb(), ...JSON.parse(raw) } as Db) : emptyDb();
   } catch { cache = emptyDb(); }
   return cache;
 }
@@ -92,6 +100,7 @@ let pushInFlight = false;
 let pushQueued = false;
 
 function personalSnapshot(db: Db): Record<string, unknown> {
+  stripOriginals(db);
   const { groups: _localGroups, ...personal } = db;
   return personal as Record<string, unknown>;
 }
@@ -152,7 +161,7 @@ export async function syncAfterSignIn(): Promise<"uploaded" | "downloaded" | "sk
       const pushed = await pushToServer(true);
       return pushed === "ok" ? "uploaded" : "error";
     }
-    cache = { ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups };
+    cache = stripOriginals({ ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups });
     session.saveSyncedAt(remote.updatedAt);
     suppressPush = true;
     try { await save(); } finally { suppressPush = false; }
@@ -169,7 +178,7 @@ export async function resolveSyncConflict(mode: "overwrite" | "download"): Promi
   try {
     const db = await load();
     const remote = await rpc<{ data: Record<string, unknown>; updatedAt: string }>("get_my_data", { p_token: session.token });
-    cache = { ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups };
+    cache = stripOriginals({ ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups });
     session.saveSyncedAt(remote.updatedAt);
     suppressPush = true;
     try { await save(); } finally { suppressPush = false; }
@@ -198,7 +207,7 @@ export async function pullFromServer(): Promise<"updated" | "unchanged" | "busy"
       try { window.dispatchEvent(new Event("not-a-diary-sync-conflict")); } catch { /* ignore */ }
       return "conflict";
     }
-    cache = { ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups };
+    cache = stripOriginals({ ...emptyDb(), ...(remote.data as Partial<Db>), groups: db.groups });
     session.saveSyncedAt(remote.updatedAt);
     suppressPush = true;
     try { await save(); } finally { suppressPush = false; }
@@ -312,11 +321,11 @@ export const api = {
     const db = await load(); db.settings.orientation = args.orientation; await save();
     return { orientation: args.orientation };
   },
-  async addPolaroid(args: { image: ImageInput; original?: OriginalInput; caption?: string; date?: string; size?: "mini" | "square" | "wide" }) {
+  async addPolaroid(args: { image: ImageInput; caption?: string; date?: string; size?: "mini" | "square" | "wide" }) {
     const db = await load();
     const min = db.polaroids.length ? Math.min(...db.polaroids.map((p) => p.sortOrder)) : 1;
     const id = nextId(db, "polaroid");
-    db.polaroids.push({ id, imageUrl: dataUrl(args.image), originalUrl: args.original ? dataUrl(args.original) : null, originalName: args.original?.name ?? null, caption: args.caption ?? "", date: args.date ?? "", doodle: [] as Stroke[], rotation: Math.round((Math.random() * 4 - 2) * 10) / 10, size: args.size ?? "mini", sortOrder: min - 1, createdAt: now() });
+    db.polaroids.push({ id, imageUrl: dataUrl(args.image), caption: args.caption ?? "", date: args.date ?? "", doodle: [] as Stroke[], rotation: Math.round((Math.random() * 4 - 2) * 10) / 10, size: args.size ?? "mini", sortOrder: min - 1, createdAt: now() });
     await save(); return { id };
   },
   async updatePolaroid(args: { id: number; caption: string; date?: string; doodle: Stroke[]; rotation: number; size?: "mini" | "square" | "wide" }) {
@@ -335,11 +344,11 @@ export const api = {
     const db = await load(); db.polaroids = db.polaroids.filter((p) => p.id !== args.id); await save();
     return { ok: true as const };
   },
-  async addStamp(args: { image: ImageInput; original?: OriginalInput }) {
+  async addStamp(args: { image: ImageInput }) {
     const db = await load(); db.stamps ??= [];
     const min = db.stamps.length ? Math.min(...db.stamps.map((p) => p.sortOrder)) : 1;
     const id = nextId(db, "stamp");
-    db.stamps.push({ id, imageUrl: dataUrl(args.image), originalUrl: args.original ? dataUrl(args.original) : null, originalName: args.original?.name ?? null, doodle: [] as Stroke[], rotation: Math.round((Math.random() * 3 - 1.5) * 10) / 10, sortOrder: min - 1, createdAt: now() });
+    db.stamps.push({ id, imageUrl: dataUrl(args.image), doodle: [] as Stroke[], rotation: Math.round((Math.random() * 3 - 1.5) * 10) / 10, sortOrder: min - 1, createdAt: now() });
     await save(); return { id };
   },
   async updateStamp(args: { id: number; doodle: Stroke[]; rotation: number }) {

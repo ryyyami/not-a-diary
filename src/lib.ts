@@ -258,8 +258,9 @@ export interface PreparedImage {
   previewUrl: string;
   width: number;
   height: number;
-  // Untouched camera file, kept only for direct captures so the original
-  // can be saved to the phone later. Absent for library picks.
+  // Untouched camera file, held in memory only for direct captures so the
+  // original can be saved to the phone right after capture. Never persisted
+  // or synced. Absent for library picks.
   original?: OriginalPhoto;
 }
 
