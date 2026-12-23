@@ -18,8 +18,6 @@ import {
   BookHeart,
   Camera,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
   GripVertical,
   ImagePlus,
@@ -625,28 +623,55 @@ function BinderHardware() {
 
 type FlipTarget = { date: string; pageId: string };
 
-function shiftDateKey(date: string, days: number): string {
-  const [y = 1970, m = 1, d = 1] = date.split("-").map(Number);
-  const next = new Date(Date.UTC(y, m - 1, d + days));
-  return next.toISOString().slice(0, 10);
-}
 
-
-/** Binder axis: the silver rail the paper rotates around when turning. */
+/** Binder axis: the silver rail at the paper's left edge. */
 const TURN_AXIS_PX = 14;
-const TURN_STRIPS = 12;
 
-interface TurnLeaf {
+interface CornerLeaf {
   root: HTMLDivElement;
-  shadow: HTMLDivElement;
-  strips: HTMLDivElement[];
-  frontShades: HTMLDivElement[];
-  backShades: HTMLDivElement[];
-  p: number;
+  front: HTMLDivElement;
+  frontShade: HTMLDivElement;
+  back: HTMLDivElement;
+  flapShadow: HTMLDivElement;
+  /** Current position of the grabbed bottom-right corner, paper coords. */
+  point: { x: number; y: number };
+  width: number;
+  height: number;
   dir: 1 | -1;
   target: FlipTarget;
+  origin: FlipTarget;
+  /** True when the live editor underneath already shows the target. */
+  swapped: boolean;
   raf: number;
 }
+
+type Pt = { x: number; y: number };
+
+/** Clip a polygon to the half-plane dot(X - m, n) >= 0 (or <= 0). */
+function clipHalfPlane(poly: Pt[], m: Pt, n: Pt, keepPositive: boolean): Pt[] {
+  const out: Pt[] = [];
+  const side = (pt: Pt) => {
+    const d = (pt.x - m.x) * n.x + (pt.y - m.y) * n.y;
+    return keepPositive ? d : -d;
+  };
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i]!;
+    const b = poly[(i + 1) % poly.length]!;
+    const da = side(a);
+    const db = side(b);
+    if (da >= 0) out.push(a);
+    if ((da >= 0) !== (db >= 0)) {
+      const t = da / (da - db);
+      out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    }
+  }
+  return out;
+}
+
+const polyCss = (poly: Pt[]) =>
+  poly.length < 3
+    ? "polygon(0 0, 0 0, 0 0)"
+    : `polygon(${poly.map((pt) => `${pt.x.toFixed(1)}px ${pt.y.toFixed(1)}px`).join(", ")})`;
 
 /** Make a detached paper clone render like the live page. */
 function fixPaperClone(clone: HTMLElement, source: HTMLElement) {
@@ -680,26 +705,12 @@ function faithfulPaperClone(source: HTMLElement): HTMLElement {
   return clone;
 }
 
-/** One vertical slice of the turning leaf: full paper, offset into place. */
-function stripPaperClone(
-  source: HTMLElement,
-  width: number,
-  height: number,
-  offsetX: number,
-): HTMLElement {
-  const clone = source.cloneNode(true) as HTMLElement;
-  fixPaperClone(clone, source);
-  Object.assign(clone.style, {
-    position: "absolute",
-    left: "0",
-    top: "0",
-    width: `${width}px`,
-    height: `${height}px`,
-    margin: "0",
-    transform: `translateX(${-offsetX}px)`,
-    transformOrigin: "0 0",
-    pointerEvents: "none",
-  } satisfies Partial<CSSStyleDeclaration>);
+/** Blank sheet with the same paper, for a previous page never visited. */
+function blankPaperClone(source: HTMLElement): HTMLElement {
+  const clone = faithfulPaperClone(source);
+  clone.querySelectorAll(":scope > *").forEach((el) => {
+    if (!el.classList.contains("binder-hole")) el.remove();
+  });
   return clone;
 }
 
@@ -731,36 +742,45 @@ function DiaryTab({
     queryKey: ["diary", date, pageId],
     queryFn: () => api.getDiary({ date, pageId }),
   });
-  const pages = diaryQuery.data?.pages ?? [];
   // The interface is landscape-only, but a page saved in portrait keeps
   // its stored direction: the editor remaps its content into landscape
   // for display and back into the stored direction when saving.
   const storedOrientation: Orientation = diaryQuery.data?.orientation ?? "landscape";
-  // The open page may be a blank slot not saved yet (e.g. page 1 after it
-  // was deleted while page 2 remains); show it in the list too.
-  const displayPages = pages.some((pg) => pg.id === pageId)
-    ? pages
-    : [...pages, { id: pageId, seq: pageId === "1" ? 1 : 999 }].sort((a, b) => a.seq - b.seq);
+  // ---- The book: one sequence of pages, numbered 1, 2, 3, ... --------
+  // Dates are storage keys only; the reader sees a single run of pages
+  // in saved order, newest first in the number row (5 4 3 2 1). The open
+  // page may be a blank slot not saved yet; it takes its place in the
+  // sequence by date so its number is still right.
+  const book = state.diaryPages;
+  const savedIndex = book.findIndex((pg) => pg.date === date && pg.pageId === pageId);
+  const displayBook =
+    savedIndex >= 0
+      ? book
+      : [
+          ...book.filter((pg) => pg.date < date || (pg.date === date && pageId !== "1")),
+          { date, pageId, seq: 0 },
+          ...book.filter((pg) => !(pg.date < date || (pg.date === date && pageId !== "1"))),
+        ];
+  const currentIndex = displayBook.findIndex((pg) => pg.date === date && pg.pageId === pageId);
 
-  // ---- Book-style page turning -------------------------------------------
-  // Only the paper turns. A clone of the paper is sliced into vertical
-  // strips chained hinge-to-hinge, so the leaf bends as it swings around
-  // the binder axis (the silver rail at the paper's left edge) instead of
-  // rotating as one rigid board. The binder hardware, floating menu,
-  // controls under the page, background and tab bar are never transformed
-  // and stay perfectly still. Progress is driven by rAF writing styles
-  // directly — no React re-render per frame — so the turn stays smooth.
-  // Neighbours are the saved pages in order; past either end of the book
-  // the next/previous calendar day opens as a fresh page, so flipping
-  // never dead-ends.
+  // ---- Corner-drag page flip -------------------------------------------
+  // Grab the paper's bottom-right corner and pull it left: the corner
+  // follows the finger and the sheet folds along the perpendicular
+  // bisector between the corner's home and the finger, exactly like a
+  // real fold. The flat remainder of the sheet stays put (front clone,
+  // clipped), the folded flap shows the paper's back (reflected across
+  // the fold line, shaded), and the next page is revealed underneath.
+  // The floating menu, background, tab bar and binder hardware are
+  // never transformed. Progress is driven by rAF writing styles
+  // directly — no React re-render per frame.
   const [editorMode, setEditorMode] = useState<DiaryMode>("select");
   const paperWrapRef = useRef<HTMLDivElement>(null);
   const leafLayerRef = useRef<HTMLDivElement>(null);
   const turningRef = useRef(false);
-  const leafRef = useRef<TurnLeaf | null>(null);
-  const dragLeafRef = useRef<TurnLeaf | null>(null);
+  const leafRef = useRef<CornerLeaf | null>(null);
+  const dragLeafRef = useRef<CornerLeaf | null>(null);
   const cloneCacheRef = useRef(new Map<string, HTMLElement>());
-  const edgeDrag = useRef<{
+  const cornerDrag = useRef<{
     pointerId: number;
     side: "left" | "right";
     startX: number;
@@ -772,35 +792,36 @@ function DiaryTab({
     moved: boolean;
   } | null>(null);
 
-  const ordered = state.diaryPages;
-  const currentIndex = ordered.findIndex((pg) => pg.date === date && pg.pageId === pageId);
-  const neighbour = (dir: 1 | -1): FlipTarget => {
-    if (currentIndex >= 0) {
-      const target = ordered[currentIndex + dir];
-      if (target) return { date: target.date, pageId: target.pageId };
-    } else {
-      // Blank slot: slot it between the saved pages around it.
-      const before = [...ordered].reverse().find((pg) => pg.date < date);
-      const after = ordered.find((pg) => pg.date > date);
-      const sameDay = ordered.filter((pg) => pg.date === date);
-      if (dir === -1) {
-        const prevSameDay = pageId === "1" ? undefined : sameDay[sameDay.length - 1];
-        const target = prevSameDay ?? before;
-        if (target) return { date: target.date, pageId: target.pageId };
-      } else {
-        const nextSameDay = pageId === "1" ? sameDay[0] : undefined;
-        const target = nextSameDay ?? after;
-        if (target) return { date: target.date, pageId: target.pageId };
+  const neighbour = (dir: 1 | -1): FlipTarget | null => {
+    const target = displayBook[currentIndex + dir];
+    if (target) return { date: target.date, pageId: target.pageId };
+    // Past the last saved page, flipping opens a fresh blank page at the
+    // end of the book. It only enters the sequence once written on.
+    if (dir === 1 && savedIndex >= 0 && currentIndex === displayBook.length - 1) {
+      return { date, pageId: `v${Date.now().toString(36)}` };
+    }
+    return null;
+  };
+
+  // Warm the neighbours so the page revealed under a fold is ready.
+  useEffect(() => {
+    for (const dir of [1, -1] as const) {
+      const target = displayBook[currentIndex + dir];
+      if (target) {
+        void queryClient.prefetchQuery({
+          queryKey: ["diary", target.date, target.pageId],
+          queryFn: () => api.getDiary({ date: target.date, pageId: target.pageId }),
+        });
       }
     }
-    return { date: shiftDateKey(date, dir), pageId: "1" };
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [date, pageId, book.length]);
 
   const paperNode = () =>
     paperWrapRef.current?.querySelector<HTMLElement>('[data-diary-paper="true"]') ?? null;
 
   // Remember a faithful clone of the page being left, so flipping back
-  // to it later can bend that page's own content over the binder.
+  // to it later unfolds that page's own content.
   const cacheCurrentPage = () => {
     const node = paperNode();
     if (!node) return;
@@ -815,71 +836,79 @@ function DiaryTab({
     }
   };
 
-  const removeLeaf = (leaf: TurnLeaf) => {
+  const removeLeaf = (leaf: CornerLeaf) => {
     cancelAnimationFrame(leaf.raf);
     leaf.root.remove();
-    leaf.shadow.remove();
     document.documentElement.style.overflowX = "";
     if (leafRef.current === leaf) leafRef.current = null;
     if (dragLeafRef.current === leaf) dragLeafRef.current = null;
     turningRef.current = false;
   };
 
-  const setLeafProgress = (leaf: TurnLeaf, p: number) => {
-    leaf.p = p;
-    const bend = Math.sin(Math.PI * p);
-    // Tangent angle along the leaf: the spine hinge turns the full
-    // -180deg over the turn, while the middle of the sheet lags behind
-    // mid-turn — that lag is the paper bending instead of swinging rigid.
-    const theta = (x: number) => -180 * p + 42 * bend * Math.sin(Math.PI * x);
-    let prevMid = theta(0.5 / TURN_STRIPS);
-    for (let i = 0; i < TURN_STRIPS; i++) {
-      const mid = (i + 0.5) / TURN_STRIPS;
-      const angle = theta(mid);
-      const relative = i === 0 ? angle : angle - prevMid;
-      prevMid = angle;
-      leaf.strips[i]!.style.transform = `rotateY(${relative}deg)`;
-      const dark = (1 - Math.cos((angle * Math.PI) / 180)) / 2;
-      leaf.frontShades[i]!.style.opacity = String(
-        Math.min(0.85, dark * 0.95 + bend * 0.12 * Math.sin(Math.PI * mid)),
-      );
-      leaf.backShades[i]!.style.opacity = String(((1 + Math.cos((angle * Math.PI) / 180)) / 2) * 0.85);
+  const clampPoint = (leaf: CornerLeaf, pt: Pt): Pt => ({
+    x: Math.min(leaf.width, Math.max(-leaf.width + TURN_AXIS_PX * 2, pt.x)),
+    y: Math.min(leaf.height, Math.max(leaf.height * 0.08, pt.y)),
+  });
+
+  /** Render the fold for the corner pulled to `raw` (paper coords). */
+  const setLeafPoint = (leaf: CornerLeaf, raw: Pt) => {
+    const pt = clampPoint(leaf, raw);
+    leaf.point = pt;
+    const { width: w, height: h } = leaf;
+    const corner: Pt = { x: w, y: h };
+    const n: Pt = { x: pt.x - corner.x, y: pt.y - corner.y };
+    if (Math.hypot(n.x, n.y) < 1) {
+      leaf.front.style.clipPath = "none";
+      leaf.frontShade.style.opacity = "0";
+      leaf.back.style.clipPath = polyCss([]);
+      leaf.flapShadow.style.opacity = "0";
+      return;
     }
-    // Shadow the lifting leaf casts on the page underneath, near the spine.
-    leaf.shadow.style.opacity = String(0.4 * bend);
-    leaf.shadow.style.transform = `scaleX(${0.25 + 0.75 * bend})`;
-    // The leaf settles onto the far side of the binder and melts away
-    // there (next), or emerges from that side (previous), instead of
-    // popping in/out flat.
-    leaf.root.style.opacity = String(
-      leaf.dir === 1 ? (p < 0.8 ? 1 : 1 - (p - 0.8) / 0.2) : p > 0.8 ? (1 - p) / 0.2 : 1,
-    );
+    const mid: Pt = { x: (pt.x + corner.x) / 2, y: (pt.y + corner.y) / 2 };
+    const rect: Pt[] = [
+      { x: 0, y: 0 },
+      { x: w, y: 0 },
+      { x: w, y: h },
+      { x: 0, y: h },
+    ];
+    // Flat remainder: the side of the fold away from the corner's home.
+    const flat = clipHalfPlane(rect, mid, n, true);
+    // Folded part: the corner side, reflected across the fold line.
+    const folded = clipHalfPlane(rect, mid, n, false);
+    const nLen2 = n.x * n.x + n.y * n.y;
+    const flap = folded.map((v) => {
+      const d = ((v.x - mid.x) * n.x + (v.y - mid.y) * n.y) / nLen2;
+      return { x: v.x - 2 * d * n.x, y: v.y - 2 * d * n.y };
+    });
+    leaf.front.style.clipPath = polyCss(flat);
+    leaf.back.style.clipPath = polyCss(flap);
+    leaf.flapShadow.style.clipPath = polyCss(flap);
+    // Shading: the back darkens toward the fold and catches light near
+    // the corner; the flat sheet darkens as it approaches the fold.
+    const foldDir = Math.atan2(n.x, -n.y) * (180 / Math.PI);
+    leaf.back.style.background =
+      `linear-gradient(${foldDir.toFixed(1)}deg, #cfc8b8 0%, #efe9db 30%, ` +
+      `#faf8f2 62%, #f3efe4 85%, #ddd6c6 100%)`;
+    leaf.frontShade.style.clipPath = polyCss(flat);
+    leaf.frontShade.style.background =
+      `linear-gradient(${(foldDir + 180).toFixed(1)}deg, rgba(15,23,42,0) 52%, ` +
+      `rgba(15,23,42,0.16) 88%, rgba(15,23,42,0.28) 100%)`;
+    leaf.frontShade.style.opacity = "1";
+    const foldAmount = Math.min(1, Math.hypot(n.x, n.y) / (w * 0.9));
+    leaf.flapShadow.style.opacity = String(0.55 * foldAmount);
   };
 
-  const buildLeaf = (source: HTMLElement, dir: 1 | -1, target: FlipTarget): TurnLeaf | null => {
+  const buildLeaf = (
+    source: HTMLElement,
+    dir: 1 | -1,
+    target: FlipTarget,
+  ): CornerLeaf | null => {
     const layer = leafLayerRef.current;
     const wrap = paperWrapRef.current;
     if (!layer || !wrap) return null;
     const width = wrap.clientWidth;
     const height = (width * 5) / 7;
     if (width < 40) return null;
-    const stripWidth = (width - TURN_AXIS_PX) / TURN_STRIPS;
-
-    const shadow = document.createElement("div");
-    shadow.setAttribute("aria-hidden", "true");
-    Object.assign(shadow.style, {
-      position: "absolute",
-      left: `${TURN_AXIS_PX}px`,
-      top: "0",
-      width: "58%",
-      height: `${height}px`,
-      background:
-        "linear-gradient(90deg, rgba(15,23,42,0.5), rgba(15,23,42,0.18) 45%, rgba(15,23,42,0) 100%)",
-      opacity: "0",
-      transformOrigin: "0 50%",
-      pointerEvents: "none",
-      willChange: "opacity, transform",
-    } satisfies Partial<CSSStyleDeclaration>);
 
     const root = document.createElement("div");
     root.setAttribute("aria-hidden", "true");
@@ -890,151 +919,172 @@ function DiaryTab({
       width: `${width}px`,
       height: `${height}px`,
       pointerEvents: "none",
-      transformStyle: "preserve-3d",
     } satisfies Partial<CSSStyleDeclaration>);
 
-    const strips: HTMLDivElement[] = [];
-    const frontShades: HTMLDivElement[] = [];
-    const backShades: HTMLDivElement[] = [];
-    let parent: HTMLElement = root;
-    for (let i = 0; i < TURN_STRIPS; i++) {
-      const strip = document.createElement("div");
-      Object.assign(strip.style, {
-        position: "absolute",
-        top: "0",
-        left: i === 0 ? `${TURN_AXIS_PX}px` : "100%",
-        width: `${stripWidth + 0.6}px`,
-        height: "100%",
-        transformOrigin: "0 50%",
-        transformStyle: "preserve-3d",
-        willChange: "transform",
-      } satisfies Partial<CSSStyleDeclaration>);
+    const front = document.createElement("div");
+    Object.assign(front.style, {
+      position: "absolute",
+      inset: "0",
+      overflow: "hidden",
+      background: "#ffffff",
+      willChange: "clip-path",
+    } satisfies Partial<CSSStyleDeclaration>);
+    const clone = faithfulPaperClone(source);
+    Object.assign(clone.style, {
+      position: "absolute",
+      left: "0",
+      top: "0",
+      width: `${width}px`,
+      height: `${height}px`,
+      margin: "0",
+      pointerEvents: "none",
+    } satisfies Partial<CSSStyleDeclaration>);
+    front.appendChild(clone);
 
-      const front = document.createElement("div");
-      Object.assign(front.style, {
-        position: "absolute",
-        inset: "0",
-        overflow: "hidden",
-        background: "#ffffff",
-        backfaceVisibility: "hidden",
-      } satisfies Partial<CSSStyleDeclaration>);
-      front.style.setProperty("-webkit-backface-visibility", "hidden");
-      front.appendChild(stripPaperClone(source, width, height, TURN_AXIS_PX + i * stripWidth));
-      const frontShade = document.createElement("div");
-      Object.assign(frontShade.style, {
-        position: "absolute",
-        inset: "0",
-        background:
-          "linear-gradient(90deg, rgba(15,23,42,0.55), rgba(15,23,42,0.06) 55%, rgba(255,255,255,0.22) 100%)",
-        opacity: "0",
-        pointerEvents: "none",
-      } satisfies Partial<CSSStyleDeclaration>);
-      front.appendChild(frontShade);
+    const frontShade = document.createElement("div");
+    Object.assign(frontShade.style, {
+      position: "absolute",
+      inset: "0",
+      opacity: "0",
+      pointerEvents: "none",
+      willChange: "clip-path",
+    } satisfies Partial<CSSStyleDeclaration>);
 
-      const back = document.createElement("div");
-      Object.assign(back.style, {
-        position: "absolute",
-        inset: "0",
-        overflow: "hidden",
-        transform: "rotateY(180deg)",
-        backfaceVisibility: "hidden",
-        background:
-          "linear-gradient(270deg, #e9e5da 0%, #faf8f2 38%, #f4f1e9 72%, #e7e2d5 100%)",
-      } satisfies Partial<CSSStyleDeclaration>);
-      back.style.setProperty("-webkit-backface-visibility", "hidden");
-      const backShade = document.createElement("div");
-      Object.assign(backShade.style, {
-        position: "absolute",
-        inset: "0",
-        background:
-          "linear-gradient(270deg, rgba(15,23,42,0.5), rgba(15,23,42,0.05) 55%, rgba(255,255,255,0.18) 100%)",
-        opacity: "0",
-        pointerEvents: "none",
-      } satisfies Partial<CSSStyleDeclaration>);
-      back.appendChild(backShade);
+    const flapShadow = document.createElement("div");
+    Object.assign(flapShadow.style, {
+      position: "absolute",
+      inset: "0",
+      background: "rgba(15,23,42,0.4)",
+      filter: "blur(9px)",
+      transform: "translate(7px, 11px)",
+      opacity: "0",
+      pointerEvents: "none",
+      willChange: "clip-path, opacity",
+    } satisfies Partial<CSSStyleDeclaration>);
 
-      strip.append(front, back);
-      parent.appendChild(strip);
-      parent = strip;
-      strips.push(strip);
-      frontShades.push(frontShade);
-      backShades.push(backShade);
-    }
+    const back = document.createElement("div");
+    Object.assign(back.style, {
+      position: "absolute",
+      inset: "0",
+      background: "#faf8f2",
+      pointerEvents: "none",
+      willChange: "clip-path",
+    } satisfies Partial<CSSStyleDeclaration>);
 
-    layer.append(shadow, root);
-    // A leaf swung past the spine extends beyond the paper's left edge;
-    // keep it from ever widening the page or shaking the layout.
+    root.append(front, frontShade, flapShadow, back);
+    layer.appendChild(root);
+    // A flap pulled past the binder extends beyond the paper's left
+    // edge; keep it from ever widening the page or shaking the layout.
     document.documentElement.style.overflowX = "clip";
-    const leaf: TurnLeaf = {
+    const leaf: CornerLeaf = {
       root,
-      shadow,
-      strips,
-      frontShades,
-      backShades,
-      p: dir === 1 ? 0 : 1,
+      front,
+      frontShade,
+      back,
+      flapShadow,
+      point: { x: width, y: height },
+      width,
+      height,
       dir,
       target,
+      origin: { date, pageId },
+      swapped: false,
       raf: 0,
     };
     leafRef.current = leaf;
     turningRef.current = true;
-    setLeafProgress(leaf, leaf.p);
+    setLeafPoint(leaf, leaf.point);
     return leaf;
   };
 
-  const animateLeaf = (leaf: TurnLeaf, to: number, duration: number, done: () => void) => {
+  /** Animate the corner to `to`, lifting it in a shallow arc. */
+  const animateLeaf = (leaf: CornerLeaf, to: Pt, duration: number, done: () => void) => {
     cancelAnimationFrame(leaf.raf);
-    const from = leaf.p;
+    const from = { ...leaf.point };
     const start = performance.now();
     const step = (now: number) => {
       const t = Math.min(1, (now - start) / Math.max(1, duration));
-      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-      setLeafProgress(leaf, from + (to - from) * eased);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const lift = Math.sin(Math.PI * t) * Math.min(46, leaf.height * 0.14);
+      setLeafPoint(leaf, {
+        x: from.x + (to.x - from.x) * eased,
+        y: from.y + (to.y - from.y) * eased - lift * Math.abs(to.x - from.x) / leaf.width,
+      });
       if (t < 1) leaf.raf = requestAnimationFrame(step);
-      else done();
+      else {
+        setLeafPoint(leaf, to);
+        done();
+      }
     };
     leaf.raf = requestAnimationFrame(step);
   };
 
-  const finishLeaf = (leaf: TurnLeaf, commit: boolean) => {
+  const turnedPoint = (leaf: CornerLeaf): Pt => ({
+    x: -leaf.width + TURN_AXIS_PX * 2,
+    y: leaf.height,
+  });
+  const homePoint = (leaf: CornerLeaf): Pt => ({ x: leaf.width, y: leaf.height });
+
+  /** Finish a leaf that has reached its end state. */
+  const finishLeaf = (leaf: CornerLeaf, commit: boolean) => {
     if (commit && leaf.dir === -1) {
-      // The returning leaf has landed; swap the live editor to that page
-      // underneath it and melt the clone away over the identical page.
+      // The previous page has unfolded flat; swap the live editor to it
+      // underneath and melt the identical clone away.
       selectDiaryPage(leaf.target.date, leaf.target.pageId);
       leaf.root.style.transition = "opacity 110ms ease";
       leaf.root.style.opacity = "0";
-      leaf.shadow.style.opacity = "0";
       window.setTimeout(() => removeLeaf(leaf), 120);
+    } else if (!commit && leaf.swapped) {
+      // Cancelled next-flip: the fold is flat again, so swapping the
+      // editor back to the origin page is hidden under the clone.
+      selectDiaryPage(leaf.origin.date, leaf.origin.pageId);
+      removeLeaf(leaf);
     } else {
       removeLeaf(leaf);
     }
   };
 
-  const startLeaf = (dir: 1 | -1, target: FlipTarget): TurnLeaf | null => {
+  const startLeaf = (dir: 1 | -1, target: FlipTarget): CornerLeaf | null => {
     cacheCurrentPage();
     const node = paperNode();
     if (!node) return null;
-    const source =
-      dir === -1 ? (cloneCacheRef.current.get(`${target.date}|${target.pageId}`) ?? node) : node;
-    return buildLeaf(source, dir, target);
+    let source = node;
+    if (dir === -1) {
+      source =
+        cloneCacheRef.current.get(`${target.date}|${target.pageId}`) ?? blankPaperClone(node);
+    }
+    const leaf = buildLeaf(source, dir, target);
+    if (leaf && dir === 1) {
+      // Reveal the next page underneath as the corner folds away.
+      leaf.swapped = true;
+      selectDiaryPage(target.date, target.pageId);
+    }
+    return leaf;
   };
 
   const turnTo = (target: FlipTarget, dir: 1 | -1) => {
     if (turningRef.current) return;
     if (target.date === date && target.pageId === pageId) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const leaf = reduced ? null : startLeaf(dir, target);
+    // A jump back to a page whose clone we don't hold swaps instantly
+    // rather than unfolding the wrong sheet.
+    const haveClone =
+      dir === 1 || cloneCacheRef.current.has(`${target.date}|${target.pageId}`);
+    const leaf = reduced || !haveClone ? null : startLeaf(dir, target);
     if (!leaf) {
       cacheCurrentPage();
       selectDiaryPage(target.date, target.pageId);
       return;
     }
-    // Next: the target page is revealed underneath as the leaf lifts.
-    // Previous: the returning leaf lands first, then the editor swaps.
-    if (dir === 1) selectDiaryPage(target.date, target.pageId);
-    animateLeaf(leaf, dir === 1 ? 1 : 0, 660, () => finishLeaf(leaf, true));
+    if (dir === -1) setLeafPoint(leaf, turnedPoint(leaf));
+    animateLeaf(leaf, dir === 1 ? turnedPoint(leaf) : homePoint(leaf), 720, () =>
+      finishLeaf(leaf, true),
+    );
   };
-  const turn = (dir: 1 | -1) => turnTo(neighbour(dir), dir);
+  const turn = (dir: 1 | -1) => {
+    const target = neighbour(dir);
+    if (target) turnTo(target, dir);
+  };
 
   // Arrow keys turn pages too (not while typing).
   const turnRef = useRef(turn);
@@ -1058,7 +1108,6 @@ function DiaryTab({
       if (leaf) {
         cancelAnimationFrame(leaf.raf);
         leaf.root.remove();
-        leaf.shadow.remove();
       }
       document.documentElement.style.overflowX = "";
     },
@@ -1068,30 +1117,43 @@ function DiaryTab({
   const addPage = async () => {
     if (turningRef.current) return;
     try {
+      // New pages always join the end of the book, whatever page is
+      // open, so the new number is the highest and lands leftmost.
+      const appendDate = book.length > 0 ? book[book.length - 1]!.date : date;
       const result = await api.createDiaryPage({
-        date,
+        date: appendDate,
         paper: diaryQuery.data?.paper,
         orientation: "landscape",
       });
       await queryClient.invalidateQueries({ queryKey: ["state"] });
+      const target = { date: appendDate, pageId: result.pageId };
       const leaf = window.matchMedia("(prefers-reduced-motion: reduce)").matches
         ? null
-        : startLeaf(1, { date, pageId: result.pageId });
-      setPageId(result.pageId);
-      if (leaf) animateLeaf(leaf, 1, 660, () => finishLeaf(leaf, true));
+        : startLeaf(1, target);
+      if (!leaf) {
+        cacheCurrentPage();
+        selectDiaryPage(target.date, target.pageId);
+      } else {
+        animateLeaf(leaf, turnedPoint(leaf), 720, () => finishLeaf(leaf, true));
+      }
     } catch (e) {
       showNotice(errorMessage(e, lang, t, "pageSaveFailed"));
     }
   };
   const onDeletedPage = () => {
-    const remaining = pages.filter((pg) => pg.id !== pageId);
-    if (remaining.length > 0) setPageId(remaining[remaining.length - 1]!.id);
+    const target = displayBook[currentIndex - 1] ?? displayBook[currentIndex + 1];
+    if (target && !(target.date === date && target.pageId === pageId)) {
+      selectDiaryPage(target.date, target.pageId);
+    }
   };
 
-  const edgeHandlers = (side: "left" | "right") => ({
+  // Grab a bottom corner: right corner pulls the next page over,
+  // left corner pulls the previous page back. Select mode only, so
+  // drawing / text / sticker work near the corner is untouched.
+  const cornerHandlers = (side: "left" | "right") => ({
     onPointerDown: (e: ReactPointerEvent) => {
       if (turningRef.current || editorMode !== "select") return;
-      edgeDrag.current = {
+      cornerDrag.current = {
         pointerId: e.pointerId,
         side,
         startX: e.clientX,
@@ -1105,7 +1167,7 @@ function DiaryTab({
       e.currentTarget.setPointerCapture(e.pointerId);
     },
     onPointerMove: (e: ReactPointerEvent) => {
-      const drag = edgeDrag.current;
+      const drag = cornerDrag.current;
       if (!drag || drag.pointerId !== e.pointerId) return;
       const now = performance.now();
       if (now > drag.lastAt) {
@@ -1115,56 +1177,59 @@ function DiaryTab({
       }
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
-      if (!drag.moved && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) drag.moved = true;
+      if (!drag.moved && Math.hypot(dx, dy) > 7) drag.moved = true;
       if (!drag.moved) return;
       if (!dragLeafRef.current) {
-        // Dragging left lifts this leaf toward the next page; dragging
-        // right brings the previous leaf back over the binder. The leaf
-        // follows the finger from here.
-        const dir: 1 | -1 = dx < 0 ? 1 : -1;
-        dragLeafRef.current = startLeaf(dir, neighbour(dir));
+        const dir: 1 | -1 = side === "right" ? 1 : -1;
+        const target = neighbour(dir);
+        if (!target) return;
+        dragLeafRef.current = startLeaf(dir, target);
       }
       const leaf = dragLeafRef.current;
-      if (!leaf) return;
-      const width = paperWrapRef.current?.clientWidth ?? 600;
-      const travel = Math.abs(dx) / (width * 0.8);
-      setLeafProgress(
-        leaf,
-        leaf.dir === 1 ? Math.min(1, travel) : Math.max(0, 1 - travel),
-      );
+      const wrap = paperWrapRef.current;
+      if (!leaf || !wrap) return;
+      const rect = wrap.getBoundingClientRect();
+      // The grabbed corner stays under the finger.
+      setLeafPoint(leaf, {
+        x: leaf.dir === 1 ? leaf.width + dx : e.clientX - rect.left,
+        y: leaf.dir === 1 ? leaf.height + dy : e.clientY - rect.top,
+      });
     },
     onPointerUp: (e: ReactPointerEvent) => {
-      const drag = edgeDrag.current;
-      edgeDrag.current = null;
+      const drag = cornerDrag.current;
+      cornerDrag.current = null;
       if (!drag || drag.pointerId !== e.pointerId) return;
       const leaf = dragLeafRef.current;
       dragLeafRef.current = null;
       if (!leaf) {
-        // A tap on the page edge turns it, like an e-book.
-        if (!drag.moved && Date.now() - drag.at < 350) turn(drag.side === "right" ? 1 : -1);
+        // A tap on the corner turns the page.
+        if (!drag.moved && Date.now() - drag.at < 350) turn(side === "right" ? 1 : -1);
         return;
       }
       const flick = leaf.dir === 1 ? drag.velocity < -0.45 : drag.velocity > 0.45;
-      const commit = flick || (leaf.dir === 1 ? leaf.p > 0.18 : leaf.p < 0.82);
-      if (commit) {
-        if (leaf.dir === 1) selectDiaryPage(leaf.target.date, leaf.target.pageId);
-        const remaining = leaf.dir === 1 ? 1 - leaf.p : leaf.p;
-        animateLeaf(leaf, leaf.dir === 1 ? 1 : 0, Math.max(200, 660 * remaining), () =>
-          finishLeaf(leaf, true),
-        );
-      } else {
-        const back = leaf.dir === 1 ? leaf.p : 1 - leaf.p;
-        animateLeaf(leaf, leaf.dir === 1 ? 0 : 1, Math.max(160, 480 * back), () =>
-          finishLeaf(leaf, false),
-        );
-      }
+      const commit =
+        flick || (leaf.dir === 1 ? leaf.point.x < leaf.width * 0.42 : leaf.point.x > leaf.width * 0.45);
+      const end = commit
+        ? leaf.dir === 1
+          ? turnedPoint(leaf)
+          : homePoint(leaf)
+        : leaf.dir === 1
+          ? homePoint(leaf)
+          : turnedPoint(leaf);
+      const distance = Math.abs(end.x - leaf.point.x) / leaf.width;
+      animateLeaf(leaf, end, Math.max(190, 640 * distance), () => finishLeaf(leaf, commit));
     },
     onPointerCancel: () => {
-      edgeDrag.current = null;
+      cornerDrag.current = null;
       const leaf = dragLeafRef.current;
       dragLeafRef.current = null;
       if (leaf) {
-        animateLeaf(leaf, leaf.dir === 1 ? 0 : 1, 260, () => finishLeaf(leaf, false));
+        animateLeaf(
+          leaf,
+          leaf.dir === 1 ? homePoint(leaf) : turnedPoint(leaf),
+          300,
+          () => finishLeaf(leaf, false),
+        );
       }
     },
   });
@@ -1174,8 +1239,8 @@ function DiaryTab({
       <div ref={paperWrapRef} className="relative [container-type:inline-size]">
         {/* The editor itself is never transformed: its fixed floating
             menu and the controls under the page must not move. Only the
-            cloned paper leaf in the layer below turns, around the binder
-            rail, while the hardware overlay stays put above it. */}
+            cloned paper leaf in the layer below folds, while the binder
+            hardware overlay stays put above it. */}
         <>
           {diaryQuery.isPending ? (
             <div
@@ -1207,14 +1272,12 @@ function DiaryTab({
           )}
         </>
 
-        {/* Turning leaf layer: perspective lives here, on a sibling of
-            the editor, so it can never become the containing block for
-            the editor's fixed floating menu. */}
+        {/* Folding leaf layer, a sibling of the editor so it can never
+            become the containing block for the fixed floating menu. */}
         <div
           ref={leafLayerRef}
           aria-hidden="true"
           className="pointer-events-none absolute left-0 top-0 z-30 h-[71.4286cqw] w-full"
-          style={{ perspective: "1500px", perspectiveOrigin: `${TURN_AXIS_PX}px 50%` }}
         />
         {/* Binder rail + rings: stationary hardware above the leaf. */}
         <div
@@ -1224,54 +1287,29 @@ function DiaryTab({
           <BinderHardware />
         </div>
 
-        {/* Edge strips: drag or tap to turn the page. Select mode only,
-            so drawing / text / sticker work near the edge is untouched. */}
+        {/* Bottom corners: grab and pull to fold the page over (right
+            corner) or pull the previous page back (left corner). Select
+            mode only, so drawing / text / sticker work is untouched. */}
         {(["left", "right"] as const).map((side) => (
           <div
             key={side}
             aria-hidden="true"
-            {...edgeHandlers(side)}
-            className={`absolute top-0 z-[45] h-[71.43cqw] max-h-full w-7 touch-pan-y ${
-              side === "left" ? "left-0" : "right-0"
+            {...cornerHandlers(side)}
+            className={`absolute z-[45] h-[34cqw] w-[19cqw] max-w-28 touch-none ${
+              side === "left" ? "left-0 cursor-grab" : "right-0 cursor-grab"
             } ${editorMode === "select" ? "" : "pointer-events-none"}`}
+            style={{ bottom: "calc(100% - 71.4286cqw)" }}
           />
         ))}
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center gap-1.5" role="group" aria-label={t("diaryPageLabel")}>
-        <button
-          type="button"
-          aria-label="Previous page"
-          title="Previous page"
-          onClick={() => turn(-1)}
-          className="flex h-9 w-9 items-center justify-center rounded-full border border-black/5 bg-white/65 text-[#14171d] backdrop-blur"
-        >
-          <ChevronLeft size={17} />
-        </button>
-        {displayPages.map((pg, i) => (
-          <button
-            key={pg.id}
-            type="button"
-            aria-label={t("diaryPageNumber", { n: i + 1 })}
-            aria-pressed={pg.id === pageId}
-            onClick={() =>
-              turnTo(
-                { date, pageId: pg.id },
-                displayPages.findIndex((x) => x.id === pg.id) >=
-                  displayPages.findIndex((x) => x.id === pageId)
-                  ? 1
-                  : -1,
-              )
-            }
-            className={`flex h-9 min-w-9 items-center justify-center rounded-full border px-2 text-sm backdrop-blur ${
-              pg.id === pageId
-                ? "border-[#14171d] bg-[#14171d] text-white"
-                : "border-black/5 bg-white/65 text-[#5f6875]"
-            }`}
-          >
-            {i + 1}
-          </button>
-        ))}
+      {/* One number row for the whole book, newest first: adding a page
+          puts its number at the left front (5 4 3 2 1). */}
+      <div
+        className="mt-4 flex flex-wrap items-center gap-1.5"
+        role="group"
+        aria-label={t("diaryPageLabel")}
+      >
         <button
           type="button"
           aria-label={t("addDiaryPage")}
@@ -1281,52 +1319,32 @@ function DiaryTab({
         >
           <Plus size={17} />
         </button>
-        <button
-          type="button"
-          aria-label="Next page"
-          title="Next page"
-          onClick={() => turn(1)}
-          className="flex h-9 w-9 items-center justify-center rounded-full border border-black/5 bg-white/65 text-[#14171d] backdrop-blur"
-        >
-          <ChevronRight size={17} />
-        </button>
+        {[...displayBook].reverse().map((pg) => {
+          const number = displayBook.indexOf(pg) + 1;
+          const active = pg.date === date && pg.pageId === pageId;
+          return (
+            <button
+              key={`${pg.date}-${pg.pageId}`}
+              type="button"
+              aria-label={t("diaryPageNumber", { n: number })}
+              aria-pressed={active}
+              onClick={() =>
+                turnTo(
+                  { date: pg.date, pageId: pg.pageId },
+                  displayBook.indexOf(pg) >= currentIndex ? 1 : -1,
+                )
+              }
+              className={`flex h-9 min-w-9 items-center justify-center rounded-full border px-2 text-sm backdrop-blur ${
+                active
+                  ? "border-[#14171d] bg-[#14171d] text-white"
+                  : "border-black/5 bg-white/65 text-[#5f6875]"
+              }`}
+            >
+              {number}
+            </button>
+          );
+        })}
       </div>
-
-      {state.diaryPages.length > 0 && (
-        <div className="mt-7">
-          <p className="mb-2 inline-block rounded-full bg-white/55 px-2.5 py-0.5 text-xs font-medium tracking-wide text-[#5f6875] backdrop-blur">
-            {t("pastPages")}
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {[...state.diaryPages].reverse().slice(0, 21).map((pg) => {
-              const sameDay = state.diaryPages.filter((x) => x.date === pg.date);
-              const number = sameDay.findIndex((x) => x.pageId === pg.pageId) + 1;
-              const active = pg.date === date && pg.pageId === pageId;
-              return (
-                <button
-                  key={`${pg.date}-${pg.pageId}`}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() =>
-                    turnTo(
-                      { date: pg.date, pageId: pg.pageId },
-                      pg.date > date || (pg.date === date && number > 1) ? 1 : -1,
-                    )
-                  }
-                  className={`rounded-full border px-3 py-1 text-sm backdrop-blur ${
-                    active
-                      ? "border-[#14171d] bg-[#14171d] text-white"
-                      : "border-black/5 bg-white/65 text-[#5f6875]"
-                  }`}
-                >
-                  {pg.date.slice(5).replace("-", "/")}
-                  {sameDay.length > 1 ? ` ·${number}` : ""}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
     </section>
   );
 }
