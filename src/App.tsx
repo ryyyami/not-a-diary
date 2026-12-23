@@ -593,17 +593,31 @@ interface BackgroundControls {
   onClearBackgroundImage: () => Promise<void>;
 }
 
-/** Punched holes + silver binder rings along the diary page's left margin. */
-function BinderRings() {
-  const ys = [9, 21, 79, 91];
+const BINDER_YS = [9, 21, 79, 91];
+
+/** Punched holes: part of the paper, so they travel with a turning leaf. */
+function BinderHoles() {
+  return (
+    <>
+      {BINDER_YS.map((y) => (
+        <span key={y} aria-hidden="true" className="binder-hole" style={{ top: `${y}%` }} />
+      ))}
+    </>
+  );
+}
+
+/**
+ * Silver rail + rings: binder hardware. Rendered as a stationary overlay
+ * above the paper (never inside the turning leaf), so page turns rotate
+ * the paper around this axis while the hardware, floating menu, controls
+ * and background stay perfectly still.
+ */
+function BinderHardware() {
   return (
     <>
       <div aria-hidden="true" className="binder-rail" />
-      {ys.map((y) => (
-        <span key={y} aria-hidden="true">
-          <span className="binder-hole" style={{ top: `${y}%` }} />
-          <span className="binder-ring" style={{ top: `${y}%` }} />
-        </span>
+      {BINDER_YS.map((y) => (
+        <span key={y} aria-hidden="true" className="binder-ring" style={{ top: `${y}%` }} />
       ))}
     </>
   );
@@ -615,6 +629,78 @@ function shiftDateKey(date: string, days: number): string {
   const [y = 1970, m = 1, d = 1] = date.split("-").map(Number);
   const next = new Date(Date.UTC(y, m - 1, d + days));
   return next.toISOString().slice(0, 10);
+}
+
+
+/** Binder axis: the silver rail the paper rotates around when turning. */
+const TURN_AXIS_PX = 14;
+const TURN_STRIPS = 12;
+
+interface TurnLeaf {
+  root: HTMLDivElement;
+  shadow: HTMLDivElement;
+  strips: HTMLDivElement[];
+  frontShades: HTMLDivElement[];
+  backShades: HTMLDivElement[];
+  p: number;
+  dir: 1 | -1;
+  target: FlipTarget;
+  raf: number;
+}
+
+/** Make a detached paper clone render like the live page. */
+function fixPaperClone(clone: HTMLElement, source: HTMLElement) {
+  clone.removeAttribute("id");
+  clone.setAttribute("aria-hidden", "true");
+  clone.querySelectorAll("button").forEach((b) => b.remove());
+  const srcAreas = source.querySelectorAll("textarea");
+  clone.querySelectorAll("textarea").forEach((area, i) => {
+    const value = srcAreas[i]?.value ?? area.value;
+    area.value = value;
+    area.textContent = value;
+    area.readOnly = true;
+    area.tabIndex = -1;
+  });
+  const srcCanvases = source.querySelectorAll("canvas");
+  clone.querySelectorAll("canvas").forEach((canvas, i) => {
+    const src = srcCanvases[i];
+    if (!src || src.width === 0 || canvas.width === 0) return;
+    canvas.getContext("2d")?.drawImage(src, 0, 0);
+  });
+  clone.querySelectorAll<HTMLElement>("*").forEach((el) => {
+    el.removeAttribute("id");
+    el.style.outline = "none";
+    if (el.style.filter) el.style.filter = "none";
+  });
+}
+
+function faithfulPaperClone(source: HTMLElement): HTMLElement {
+  const clone = source.cloneNode(true) as HTMLElement;
+  fixPaperClone(clone, source);
+  return clone;
+}
+
+/** One vertical slice of the turning leaf: full paper, offset into place. */
+function stripPaperClone(
+  source: HTMLElement,
+  width: number,
+  height: number,
+  offsetX: number,
+): HTMLElement {
+  const clone = source.cloneNode(true) as HTMLElement;
+  fixPaperClone(clone, source);
+  Object.assign(clone.style, {
+    position: "absolute",
+    left: "0",
+    top: "0",
+    width: `${width}px`,
+    height: `${height}px`,
+    margin: "0",
+    transform: `translateX(${-offsetX}px)`,
+    transformOrigin: "0 0",
+    pointerEvents: "none",
+  } satisfies Partial<CSSStyleDeclaration>);
+  return clone;
 }
 
 function DiaryTab({
@@ -657,24 +743,34 @@ function DiaryTab({
     : [...pages, { id: pageId, seq: pageId === "1" ? 1 : 999 }].sort((a, b) => a.seq - b.seq);
 
   // ---- Book-style page turning -------------------------------------------
+  // Only the paper turns. A clone of the paper is sliced into vertical
+  // strips chained hinge-to-hinge, so the leaf bends as it swings around
+  // the binder axis (the silver rail at the paper's left edge) instead of
+  // rotating as one rigid board. The binder hardware, floating menu,
+  // controls under the page, background and tab bar are never transformed
+  // and stay perfectly still. Progress is driven by rAF writing styles
+  // directly — no React re-render per frame — so the turn stays smooth.
   // Neighbours are the saved pages in order; past either end of the book
   // the next/previous calendar day opens as a fresh page, so flipping
-  // never dead-ends. Edge drags/taps, the chevrons under the page, the
-  // page chips, past-page chips, the date field, and arrow keys all
-  // turn the page with the same flip.
+  // never dead-ends.
   const [editorMode, setEditorMode] = useState<DiaryMode>("select");
-  const [flip, setFlip] = useState<{ dir: 1 | -1; phase: "out" | "in" } | null>(null);
-  const [dragX, setDragX] = useState(0);
-  const flipTimers = useRef<number[]>([]);
+  const paperWrapRef = useRef<HTMLDivElement>(null);
+  const leafLayerRef = useRef<HTMLDivElement>(null);
+  const turningRef = useRef(false);
+  const leafRef = useRef<TurnLeaf | null>(null);
+  const dragLeafRef = useRef<TurnLeaf | null>(null);
+  const cloneCacheRef = useRef(new Map<string, HTMLElement>());
   const edgeDrag = useRef<{
     pointerId: number;
     side: "left" | "right";
     startX: number;
     startY: number;
+    lastX: number;
+    lastAt: number;
+    velocity: number;
     at: number;
     moved: boolean;
   } | null>(null);
-  useEffect(() => () => flipTimers.current.forEach((id) => window.clearTimeout(id)), []);
 
   const ordered = state.diaryPages;
   const currentIndex = ordered.findIndex((pg) => pg.date === date && pg.pageId === pageId);
@@ -700,18 +796,243 @@ function DiaryTab({
     return { date: shiftDateKey(date, dir), pageId: "1" };
   };
 
-  const turnTo = (target: FlipTarget, dir: 1 | -1) => {
-    if (flip) return;
-    if (target.date === date && target.pageId === pageId) return;
-    setDragX(0);
-    setFlip({ dir, phase: "out" });
-    flipTimers.current.push(
-      window.setTimeout(() => {
-        selectDiaryPage(target.date, target.pageId);
-        setFlip({ dir, phase: "in" });
-        flipTimers.current.push(window.setTimeout(() => setFlip(null), 300));
-      }, 200),
+  const paperNode = () =>
+    paperWrapRef.current?.querySelector<HTMLElement>('[data-diary-paper="true"]') ?? null;
+
+  // Remember a faithful clone of the page being left, so flipping back
+  // to it later can bend that page's own content over the binder.
+  const cacheCurrentPage = () => {
+    const node = paperNode();
+    if (!node) return;
+    const key = `${date}|${pageId}`;
+    const cache = cloneCacheRef.current;
+    cache.delete(key);
+    cache.set(key, faithfulPaperClone(node));
+    while (cache.size > 14) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  };
+
+  const removeLeaf = (leaf: TurnLeaf) => {
+    cancelAnimationFrame(leaf.raf);
+    leaf.root.remove();
+    leaf.shadow.remove();
+    document.documentElement.style.overflowX = "";
+    if (leafRef.current === leaf) leafRef.current = null;
+    if (dragLeafRef.current === leaf) dragLeafRef.current = null;
+    turningRef.current = false;
+  };
+
+  const setLeafProgress = (leaf: TurnLeaf, p: number) => {
+    leaf.p = p;
+    const bend = Math.sin(Math.PI * p);
+    // Tangent angle along the leaf: the spine hinge turns the full
+    // -180deg over the turn, while the middle of the sheet lags behind
+    // mid-turn — that lag is the paper bending instead of swinging rigid.
+    const theta = (x: number) => -180 * p + 42 * bend * Math.sin(Math.PI * x);
+    let prevMid = theta(0.5 / TURN_STRIPS);
+    for (let i = 0; i < TURN_STRIPS; i++) {
+      const mid = (i + 0.5) / TURN_STRIPS;
+      const angle = theta(mid);
+      const relative = i === 0 ? angle : angle - prevMid;
+      prevMid = angle;
+      leaf.strips[i]!.style.transform = `rotateY(${relative}deg)`;
+      const dark = (1 - Math.cos((angle * Math.PI) / 180)) / 2;
+      leaf.frontShades[i]!.style.opacity = String(
+        Math.min(0.85, dark * 0.95 + bend * 0.12 * Math.sin(Math.PI * mid)),
+      );
+      leaf.backShades[i]!.style.opacity = String(((1 + Math.cos((angle * Math.PI) / 180)) / 2) * 0.85);
+    }
+    // Shadow the lifting leaf casts on the page underneath, near the spine.
+    leaf.shadow.style.opacity = String(0.4 * bend);
+    leaf.shadow.style.transform = `scaleX(${0.25 + 0.75 * bend})`;
+    // The leaf settles onto the far side of the binder and melts away
+    // there (next), or emerges from that side (previous), instead of
+    // popping in/out flat.
+    leaf.root.style.opacity = String(
+      leaf.dir === 1 ? (p < 0.8 ? 1 : 1 - (p - 0.8) / 0.2) : p > 0.8 ? (1 - p) / 0.2 : 1,
     );
+  };
+
+  const buildLeaf = (source: HTMLElement, dir: 1 | -1, target: FlipTarget): TurnLeaf | null => {
+    const layer = leafLayerRef.current;
+    const wrap = paperWrapRef.current;
+    if (!layer || !wrap) return null;
+    const width = wrap.clientWidth;
+    const height = (width * 5) / 7;
+    if (width < 40) return null;
+    const stripWidth = (width - TURN_AXIS_PX) / TURN_STRIPS;
+
+    const shadow = document.createElement("div");
+    shadow.setAttribute("aria-hidden", "true");
+    Object.assign(shadow.style, {
+      position: "absolute",
+      left: `${TURN_AXIS_PX}px`,
+      top: "0",
+      width: "58%",
+      height: `${height}px`,
+      background:
+        "linear-gradient(90deg, rgba(15,23,42,0.5), rgba(15,23,42,0.18) 45%, rgba(15,23,42,0) 100%)",
+      opacity: "0",
+      transformOrigin: "0 50%",
+      pointerEvents: "none",
+      willChange: "opacity, transform",
+    } satisfies Partial<CSSStyleDeclaration>);
+
+    const root = document.createElement("div");
+    root.setAttribute("aria-hidden", "true");
+    Object.assign(root.style, {
+      position: "absolute",
+      left: "0",
+      top: "0",
+      width: `${width}px`,
+      height: `${height}px`,
+      pointerEvents: "none",
+      transformStyle: "preserve-3d",
+    } satisfies Partial<CSSStyleDeclaration>);
+
+    const strips: HTMLDivElement[] = [];
+    const frontShades: HTMLDivElement[] = [];
+    const backShades: HTMLDivElement[] = [];
+    let parent: HTMLElement = root;
+    for (let i = 0; i < TURN_STRIPS; i++) {
+      const strip = document.createElement("div");
+      Object.assign(strip.style, {
+        position: "absolute",
+        top: "0",
+        left: i === 0 ? `${TURN_AXIS_PX}px` : "100%",
+        width: `${stripWidth + 0.6}px`,
+        height: "100%",
+        transformOrigin: "0 50%",
+        transformStyle: "preserve-3d",
+        willChange: "transform",
+      } satisfies Partial<CSSStyleDeclaration>);
+
+      const front = document.createElement("div");
+      Object.assign(front.style, {
+        position: "absolute",
+        inset: "0",
+        overflow: "hidden",
+        background: "#ffffff",
+        backfaceVisibility: "hidden",
+      } satisfies Partial<CSSStyleDeclaration>);
+      front.style.setProperty("-webkit-backface-visibility", "hidden");
+      front.appendChild(stripPaperClone(source, width, height, TURN_AXIS_PX + i * stripWidth));
+      const frontShade = document.createElement("div");
+      Object.assign(frontShade.style, {
+        position: "absolute",
+        inset: "0",
+        background:
+          "linear-gradient(90deg, rgba(15,23,42,0.55), rgba(15,23,42,0.06) 55%, rgba(255,255,255,0.22) 100%)",
+        opacity: "0",
+        pointerEvents: "none",
+      } satisfies Partial<CSSStyleDeclaration>);
+      front.appendChild(frontShade);
+
+      const back = document.createElement("div");
+      Object.assign(back.style, {
+        position: "absolute",
+        inset: "0",
+        overflow: "hidden",
+        transform: "rotateY(180deg)",
+        backfaceVisibility: "hidden",
+        background:
+          "linear-gradient(270deg, #e9e5da 0%, #faf8f2 38%, #f4f1e9 72%, #e7e2d5 100%)",
+      } satisfies Partial<CSSStyleDeclaration>);
+      back.style.setProperty("-webkit-backface-visibility", "hidden");
+      const backShade = document.createElement("div");
+      Object.assign(backShade.style, {
+        position: "absolute",
+        inset: "0",
+        background:
+          "linear-gradient(270deg, rgba(15,23,42,0.5), rgba(15,23,42,0.05) 55%, rgba(255,255,255,0.18) 100%)",
+        opacity: "0",
+        pointerEvents: "none",
+      } satisfies Partial<CSSStyleDeclaration>);
+      back.appendChild(backShade);
+
+      strip.append(front, back);
+      parent.appendChild(strip);
+      parent = strip;
+      strips.push(strip);
+      frontShades.push(frontShade);
+      backShades.push(backShade);
+    }
+
+    layer.append(shadow, root);
+    // A leaf swung past the spine extends beyond the paper's left edge;
+    // keep it from ever widening the page or shaking the layout.
+    document.documentElement.style.overflowX = "clip";
+    const leaf: TurnLeaf = {
+      root,
+      shadow,
+      strips,
+      frontShades,
+      backShades,
+      p: dir === 1 ? 0 : 1,
+      dir,
+      target,
+      raf: 0,
+    };
+    leafRef.current = leaf;
+    turningRef.current = true;
+    setLeafProgress(leaf, leaf.p);
+    return leaf;
+  };
+
+  const animateLeaf = (leaf: TurnLeaf, to: number, duration: number, done: () => void) => {
+    cancelAnimationFrame(leaf.raf);
+    const from = leaf.p;
+    const start = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / Math.max(1, duration));
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      setLeafProgress(leaf, from + (to - from) * eased);
+      if (t < 1) leaf.raf = requestAnimationFrame(step);
+      else done();
+    };
+    leaf.raf = requestAnimationFrame(step);
+  };
+
+  const finishLeaf = (leaf: TurnLeaf, commit: boolean) => {
+    if (commit && leaf.dir === -1) {
+      // The returning leaf has landed; swap the live editor to that page
+      // underneath it and melt the clone away over the identical page.
+      selectDiaryPage(leaf.target.date, leaf.target.pageId);
+      leaf.root.style.transition = "opacity 110ms ease";
+      leaf.root.style.opacity = "0";
+      leaf.shadow.style.opacity = "0";
+      window.setTimeout(() => removeLeaf(leaf), 120);
+    } else {
+      removeLeaf(leaf);
+    }
+  };
+
+  const startLeaf = (dir: 1 | -1, target: FlipTarget): TurnLeaf | null => {
+    cacheCurrentPage();
+    const node = paperNode();
+    if (!node) return null;
+    const source =
+      dir === -1 ? (cloneCacheRef.current.get(`${target.date}|${target.pageId}`) ?? node) : node;
+    return buildLeaf(source, dir, target);
+  };
+
+  const turnTo = (target: FlipTarget, dir: 1 | -1) => {
+    if (turningRef.current) return;
+    if (target.date === date && target.pageId === pageId) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const leaf = reduced ? null : startLeaf(dir, target);
+    if (!leaf) {
+      cacheCurrentPage();
+      selectDiaryPage(target.date, target.pageId);
+      return;
+    }
+    // Next: the target page is revealed underneath as the leaf lifts.
+    // Previous: the returning leaf lands first, then the editor swaps.
+    if (dir === 1) selectDiaryPage(target.date, target.pageId);
+    animateLeaf(leaf, dir === 1 ? 1 : 0, 660, () => finishLeaf(leaf, true));
   };
   const turn = (dir: 1 | -1) => turnTo(neighbour(dir), dir);
 
@@ -730,7 +1051,22 @@ function DiaryTab({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Never leave a leaf (or the overflow guard) behind on unmount.
+  useEffect(
+    () => () => {
+      const leaf = leafRef.current;
+      if (leaf) {
+        cancelAnimationFrame(leaf.raf);
+        leaf.root.remove();
+        leaf.shadow.remove();
+      }
+      document.documentElement.style.overflowX = "";
+    },
+    [],
+  );
+
   const addPage = async () => {
+    if (turningRef.current) return;
     try {
       const result = await api.createDiaryPage({
         date,
@@ -738,9 +1074,11 @@ function DiaryTab({
         orientation: "landscape",
       });
       await queryClient.invalidateQueries({ queryKey: ["state"] });
-      setFlip({ dir: 1, phase: "in" });
-      flipTimers.current.push(window.setTimeout(() => setFlip(null), 300));
+      const leaf = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? null
+        : startLeaf(1, { date, pageId: result.pageId });
       setPageId(result.pageId);
+      if (leaf) animateLeaf(leaf, 1, 660, () => finishLeaf(leaf, true));
     } catch (e) {
       showNotice(errorMessage(e, lang, t, "pageSaveFailed"));
     }
@@ -750,32 +1088,17 @@ function DiaryTab({
     if (remaining.length > 0) setPageId(remaining[remaining.length - 1]!.id);
   };
 
-  // Flip transform: the page turns around its left (binder) edge.
-  const flipAngle = flip
-    ? flip.phase === "out"
-      ? flip.dir === 1
-        ? -72
-        : 16
-      : 0
-    : Math.max(-26, Math.min(16, dragX / 7));
-  const flipShift = flip
-    ? flip.phase === "out"
-      ? flip.dir === 1
-        ? -18
-        : 42
-      : 0
-    : dragX * 0.55;
-  const flipOpacity = flip && flip.phase === "out" ? 0.25 : 1;
-  const shade = Math.min(0.34, Math.abs(flipAngle) / 160 + Math.abs(dragX) / 900);
-
   const edgeHandlers = (side: "left" | "right") => ({
     onPointerDown: (e: ReactPointerEvent) => {
-      if (flip || editorMode !== "select") return;
+      if (turningRef.current || editorMode !== "select") return;
       edgeDrag.current = {
         pointerId: e.pointerId,
         side,
         startX: e.clientX,
         startY: e.clientY,
+        lastX: e.clientX,
+        lastAt: performance.now(),
+        velocity: 0,
         at: Date.now(),
         moved: false,
       };
@@ -784,53 +1107,79 @@ function DiaryTab({
     onPointerMove: (e: ReactPointerEvent) => {
       const drag = edgeDrag.current;
       if (!drag || drag.pointerId !== e.pointerId) return;
+      const now = performance.now();
+      if (now > drag.lastAt) {
+        drag.velocity = (e.clientX - drag.lastX) / (now - drag.lastAt);
+        drag.lastX = e.clientX;
+        drag.lastAt = now;
+      }
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
-      if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) drag.moved = true;
-      if (drag.moved) setDragX(Math.max(-190, Math.min(190, dx)));
+      if (!drag.moved && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) drag.moved = true;
+      if (!drag.moved) return;
+      if (!dragLeafRef.current) {
+        // Dragging left lifts this leaf toward the next page; dragging
+        // right brings the previous leaf back over the binder. The leaf
+        // follows the finger from here.
+        const dir: 1 | -1 = dx < 0 ? 1 : -1;
+        dragLeafRef.current = startLeaf(dir, neighbour(dir));
+      }
+      const leaf = dragLeafRef.current;
+      if (!leaf) return;
+      const width = paperWrapRef.current?.clientWidth ?? 600;
+      const travel = Math.abs(dx) / (width * 0.8);
+      setLeafProgress(
+        leaf,
+        leaf.dir === 1 ? Math.min(1, travel) : Math.max(0, 1 - travel),
+      );
     },
     onPointerUp: (e: ReactPointerEvent) => {
       const drag = edgeDrag.current;
       edgeDrag.current = null;
       if (!drag || drag.pointerId !== e.pointerId) return;
-      const dx = e.clientX - drag.startX;
-      if (dx <= -64) turn(1);
-      else if (dx >= 64) turn(-1);
-      else if (!drag.moved && Date.now() - drag.at < 350) {
+      const leaf = dragLeafRef.current;
+      dragLeafRef.current = null;
+      if (!leaf) {
         // A tap on the page edge turns it, like an e-book.
-        turn(drag.side === "right" ? 1 : -1);
+        if (!drag.moved && Date.now() - drag.at < 350) turn(drag.side === "right" ? 1 : -1);
+        return;
+      }
+      const flick = leaf.dir === 1 ? drag.velocity < -0.45 : drag.velocity > 0.45;
+      const commit = flick || (leaf.dir === 1 ? leaf.p > 0.18 : leaf.p < 0.82);
+      if (commit) {
+        if (leaf.dir === 1) selectDiaryPage(leaf.target.date, leaf.target.pageId);
+        const remaining = leaf.dir === 1 ? 1 - leaf.p : leaf.p;
+        animateLeaf(leaf, leaf.dir === 1 ? 1 : 0, Math.max(200, 660 * remaining), () =>
+          finishLeaf(leaf, true),
+        );
       } else {
-        setDragX(0);
+        const back = leaf.dir === 1 ? leaf.p : 1 - leaf.p;
+        animateLeaf(leaf, leaf.dir === 1 ? 0 : 1, Math.max(160, 480 * back), () =>
+          finishLeaf(leaf, false),
+        );
       }
     },
     onPointerCancel: () => {
       edgeDrag.current = null;
-      setDragX(0);
+      const leaf = dragLeafRef.current;
+      dragLeafRef.current = null;
+      if (leaf) {
+        animateLeaf(leaf, leaf.dir === 1 ? 0 : 1, 260, () => finishLeaf(leaf, false));
+      }
     },
   });
 
   return (
     <section className="mx-auto w-full max-w-[min(1120px,calc((100dvh_-_330px)*1.4))] sm:max-w-[1120px]">
-      <div
-        className="relative [container-type:inline-size]"
-        style={{ perspective: "1600px" }}
-      >
-        <div
-          className="relative"
-          style={{
-            // No transform at rest: a transformed ancestor would become
-            // the containing block for the editor's fixed floating menu.
-            transform:
-              flip || dragX !== 0
-                ? `translateX(${flipShift}px) rotateY(${flipAngle}deg)`
-                : undefined,
-            transformOrigin: "left center",
-            opacity: flipOpacity,
-            transition: dragX !== 0 ? "none" : "transform 280ms cubic-bezier(.22,.8,.3,1), opacity 280ms ease",
-          }}
-        >
+      <div ref={paperWrapRef} className="relative [container-type:inline-size]">
+        {/* The editor itself is never transformed: its fixed floating
+            menu and the controls under the page must not move. Only the
+            cloned paper leaf in the layer below turns, around the binder
+            rail, while the hardware overlay stays put above it. */}
+        <>
           {diaryQuery.isPending ? (
             <div
+              data-diary-paper="true"
               className={`diary-paper ${paperClassName(DEFAULT_PAPER)} relative aspect-[7/5] w-full overflow-hidden rounded-[3px] p-8`}
             >
               <p className="relative z-[2] text-sm font-semibold text-[var(--dim)]">{t("openingPage")}</p>
@@ -856,17 +1205,23 @@ function DiaryTab({
               {...backgroundControls}
             />
           )}
-          {/* Turning shade sweeping across the paper. */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-[35] rounded-[3px]"
-            style={{
-              background:
-                "linear-gradient(to right, rgba(15,23,42,.55), rgba(15,23,42,0) 55%)",
-              opacity: shade,
-              transition: dragX !== 0 ? "none" : "opacity 280ms ease",
-            }}
-          />
+        </>
+
+        {/* Turning leaf layer: perspective lives here, on a sibling of
+            the editor, so it can never become the containing block for
+            the editor's fixed floating menu. */}
+        <div
+          ref={leafLayerRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute left-0 top-0 z-30 h-[71.4286cqw] w-full"
+          style={{ perspective: "1500px", perspectiveOrigin: `${TURN_AXIS_PX}px 50%` }}
+        />
+        {/* Binder rail + rings: stationary hardware above the leaf. */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-0 top-0 z-40 h-[71.4286cqw] w-full"
+        >
+          <BinderHardware />
         </div>
 
         {/* Edge strips: drag or tap to turn the page. Select mode only,
@@ -876,9 +1231,9 @@ function DiaryTab({
             key={side}
             aria-hidden="true"
             {...edgeHandlers(side)}
-            className={`absolute top-0 z-[36] h-[71.43cqw] max-h-full w-7 touch-pan-y ${
+            className={`absolute top-0 z-[45] h-[71.43cqw] max-h-full w-7 touch-pan-y ${
               side === "left" ? "left-0" : "right-0"
-            } ${editorMode === "select" && !flip ? "" : "pointer-events-none"}`}
+            } ${editorMode === "select" ? "" : "pointer-events-none"}`}
           />
         ))}
       </div>
@@ -1784,6 +2139,7 @@ function DiaryEditor({
             else if (selectedStrokeIndex !== null) removeStroke(selectedStrokeIndex);
           }
         }}
+        data-diary-paper="true"
         className={`diary-paper ${paperClassName(paper)} absolute inset-0 h-full w-full select-none overflow-hidden rounded-[3px] outline-none focus-visible:ring-2 focus-visible:ring-[#14171d] ${
           mode === "text" ? "cursor-text" : ""
         }`}
@@ -1866,7 +2222,7 @@ function DiaryEditor({
           strokeDragRef.current = null;
         }}
       >
-        <BinderRings />
+        <BinderHoles />
         {items.map((item) => {
           if (item.kind === "text") {
             return (
@@ -2674,7 +3030,24 @@ function DiaryFloatingMenu({
   };
 } & BackgroundControls) {
   const { t } = useLanguage();
-  const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+  const [position, setPosition] = useState<{ x: number; y: number } | null>(() => {
+    try {
+      const raw = window.localStorage.getItem("diary-floating-menu-position");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { xRatio?: unknown; yRatio?: unknown };
+        if (typeof parsed.xRatio === "number" && typeof parsed.yRatio === "number") {
+          return clampMenuPosition(
+            parsed.xRatio * window.innerWidth,
+            parsed.yRatio * window.innerHeight,
+            window.localStorage.getItem("diary-floating-menu-collapsed") === "1",
+          );
+        }
+      }
+    } catch {
+      // A blocked localStorage should not keep the menu from appearing.
+    }
+    return clampMenuPosition(window.innerWidth - 68, 72);
+  });
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return window.localStorage.getItem("diary-floating-menu-collapsed") === "1";
@@ -2718,10 +3091,19 @@ function DiaryFloatingMenu({
     const desiredX =
       rect && rect.right + 68 <= window.innerWidth ? rect.right + 14 : window.innerWidth - 68;
     // Default to the upper right so the menu never covers the
-    // save/share/delete + date row under the page.
-    setPosition(
-      clampMenuPosition(desiredX, rect ? rect.top + 8 : window.innerHeight * 0.16, collapsed),
-    );
+    // save/share/delete + date row under the page. Persist it too, so
+    // the next mount (e.g. a page turn remounting the editor) starts
+    // exactly here instead of blinking to a default spot.
+    const next = clampMenuPosition(desiredX, rect ? rect.top + 8 : window.innerHeight * 0.16, collapsed);
+    setPosition(next);
+    try {
+      window.localStorage.setItem(
+        "diary-floating-menu-position",
+        JSON.stringify({ xRatio: next.x / window.innerWidth, yRatio: next.y / window.innerHeight }),
+      );
+    } catch {
+      // Position persistence is a convenience only.
+    }
     // Runs once on mount; `collapsed` is its initial persisted value.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageRef]);
