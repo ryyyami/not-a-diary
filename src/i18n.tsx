@@ -174,6 +174,7 @@ const en = {
   filterVivid: "Vivid",
   filterNoir: "Noir",
   filterCinema: "Cinema",
+  filterClean: "Clean",
   grain: "Grain",
   choosePolaroidPhotos: "Choose polaroid photos",
   blankPolaroidLabel: "Develop a photo on a blank {label} polaroid",

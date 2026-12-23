@@ -327,7 +327,7 @@ export async function prepareImage(
   }
 }
 
-export type PolaroidFilter = "none" | "warm" | "mono" | "fade" | "vivid" | "noir" | "cinema";
+export type PolaroidFilter = "none" | "warm" | "mono" | "fade" | "vivid" | "noir" | "cinema" | "clean";
 
 /** CSS preview approximation for each print filter. */
 export const POLAROID_FILTER_CSS: Record<PolaroidFilter, string> = {
@@ -342,6 +342,9 @@ export const POLAROID_FILTER_CSS: Record<PolaroidFilter, string> = {
   // Teal-and-orange film look from reference stills: warm highlights,
   // saturated cyan/blue, minty shadows, lifted faded blacks.
   cinema: "saturate(1.55) contrast(1.08) brightness(1.03) sepia(0.12) hue-rotate(-8deg)",
+  // Bright, warm, softly faded from a before/after reference: blacks
+  // lifted hard, midtones up ~+50, highlights rolled off, slight desat.
+  clean: "brightness(1.18) contrast(0.82) saturate(0.88) sepia(0.18) hue-rotate(-6deg)",
 };
 
 /**
@@ -437,6 +440,14 @@ export async function applyPolaroidFilter(
       data[i] = clamp(fade(gray + (r - gray) * 1.42 - 8 * shadow + 16 * highlight));
       data[i + 1] = clamp(fade(gray + (g - gray) * 1.48 + 14 * shadow + 6 * highlight));
       data[i + 2] = clamp(fade(gray + (b - gray) * 1.58 + 20 * shadow - 14 * highlight));
+    } else if (filter === "clean") {
+      // Lifted quadratic tone curve fitted to the reference mapping
+      // (16->76, 83->139, 143->183, 203->209, 237->227), desaturate
+      // to ~88%, then warm: red gains most, blue least.
+      const tone = (v: number) => 62 + 1.08 * v - 0.0017 * v * v;
+      data[i] = clamp(tone(gray + (r - gray) * 0.88) * 1.03 + 6);
+      data[i + 1] = clamp(tone(gray + (g - gray) * 0.88));
+      data[i + 2] = clamp(tone(gray + (b - gray) * 0.88) * 0.94 - 2);
     } else if (filter === "noir") {
       // Desaturate to ~55%, then a dark gamma curve with crushed blacks:
       // 248->~165, 174->~88, 142->~62, 80->~26 (reference estimate).

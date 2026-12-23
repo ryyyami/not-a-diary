@@ -480,6 +480,7 @@ const PRINT_FILTERS: { key: PolaroidFilter; labelKey: TranslationKey }[] = [
   { key: "vivid", labelKey: "filterVivid" },
   { key: "noir", labelKey: "filterNoir" },
   { key: "cinema", labelKey: "filterCinema" },
+  { key: "clean", labelKey: "filterClean" },
 ];
 
 const PRINT_SIZE_SHAPES: Record<PolaroidSize, string> = {
