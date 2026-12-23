@@ -53,7 +53,7 @@ update public.profiles set is_admin = true
 
 ## 알아둘 것
 
-- 모델은 기본 `gemini-flash-latest`입니다. 바꾸고 싶으면 secret에
+- 모델은 기본 `gemini-3.5-flash-lite`입니다. 바꾸고 싶으면 secret에
   `GEMINI_MODEL`을 추가해 모델명을 넣으면 됩니다.
 - 이미지는 최대 3장까지 AI에 보냅니다 (비용/속도 때문).
 - 친구 계정은 AI를 쓸 수 없습니다. 아이디어 탭 자체도 Ryangki에게만 보입니다.

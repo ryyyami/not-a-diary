@@ -7,7 +7,7 @@
 //
 // 필요한 secret (Supabase 대시보드 → Edge Functions → Secrets):
 //   GEMINI_API_KEY   Google AI Studio에서 발급한 무료 키 (필수)
-//   GEMINI_MODEL     선택. 기본값 gemini-2.5-flash-lite (덜 붐빔).
+//   GEMINI_MODEL     선택. 기본값 gemini-3.5-flash-lite (덜 붐빔).
 //                    모델이 혼잡하면 다른 모델로 자동 폴백+재시도합니다.
 // SUPABASE_URL / service role 키는 Supabase가 자동으로 넣어줍니다.
 //
@@ -124,8 +124,8 @@ Deno.serve(async (req) => {
 
   // 모델 폴백: 기본은 덜 붐비는 flash-lite. 혼잡(429/503/high demand)이면
   // 잠깐 쉬고 재시도한 뒤 다음 모델로 넘어갑니다.
-  const preferred = Deno.env.get("GEMINI_MODEL") ?? "gemini-2.5-flash-lite";
-  const models = [...new Set([preferred, "gemini-2.5-flash-lite", "gemini-2.0-flash-lite", "gemini-2.5-flash", "gemini-flash-latest"])];
+  const preferred = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash-lite";
+  const models = [...new Set([preferred, "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"])];
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   let aiBody: { candidates?: { content?: { parts?: { text?: string }[] } }[] } | null = null;
   let lastStatus = 0;
@@ -154,6 +154,9 @@ Deno.serve(async (req) => {
       const errText = aiRes ? await aiRes.text().catch(() => "") : "network error";
       try { lastDetail = String(JSON.parse(errText)?.error?.message ?? "").slice(0, 200); } catch { lastDetail = errText.slice(0, 200); }
       const busy = lastStatus === 429 || lastStatus === 503 || /high demand|overloaded|quota/i.test(lastDetail);
+      const unavailable = lastStatus === 404 || /no longer available|not available|not found|unsupported|deprecated/i.test(lastDetail);
+      // 모델 사용 불가면 재시도 없이 다음 모델로
+      if (unavailable) break;
       // 키 오류 등 재시도해도 안 되는 건 바로 중단
       if (!busy && lastStatus >= 400 && lastStatus < 500) break outer;
       if (attempt === 0) await sleep(1200);
