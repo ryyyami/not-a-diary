@@ -189,6 +189,8 @@ const en = {
   tilt: "Tilt",
   movePhoto: "Move photo",
   photoZoom: "Zoom",
+  rotatePhotoLeft: "Rotate photo left",
+  rotatePhotoRight: "Rotate photo right",
   resetZoom: "Reset zoom",
   polaroidTilt: "Polaroid tilt",
   attachToDiary: "Paste in diary",

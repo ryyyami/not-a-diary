@@ -343,9 +343,10 @@ export const POLAROID_FILTER_CSS: Record<PolaroidFilter, string> = {
  * ctx.filter so it also works in browsers without canvas filter support.
  */
 /** Photo framing chosen in the creation editor: zoom 1 = cover the frame,
- *  x/y are offsets as fractions of the frame width/height. */
-export interface PhotoAdjust { zoom: number; x: number; y: number }
-export const DEFAULT_PHOTO_ADJUST: PhotoAdjust = { zoom: 1, x: 0, y: 0 };
+ *  x/y are offsets as fractions of the frame width/height, rotation turns
+ *  the photo itself in 90-degree steps (baked into the saved image). */
+export interface PhotoAdjust { zoom: number; x: number; y: number; rotation?: 0 | 90 | 180 | 270 }
+export const DEFAULT_PHOTO_ADJUST: PhotoAdjust = { zoom: 1, x: 0, y: 0, rotation: 0 };
 
 export async function applyPolaroidFilter(
   image: PreparedImage,
@@ -372,10 +373,21 @@ export async function applyPolaroidFilter(
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   if (framed && adjust) {
-    const cover = Math.max(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight) * adjust.zoom;
+    const rotation = adjust.rotation ?? 0;
+    const sideways = rotation === 90 || rotation === 270;
+    // Cover is computed against the rotated footprint so a sideways photo
+    // still fills the frame exactly like the editor preview.
+    const cover = Math.max(
+      canvas.width / (sideways ? img.naturalHeight : img.naturalWidth),
+      canvas.height / (sideways ? img.naturalWidth : img.naturalHeight),
+    ) * adjust.zoom;
     const dw = img.naturalWidth * cover;
     const dh = img.naturalHeight * cover;
-    ctx.drawImage(img, (canvas.width - dw) / 2 + adjust.x * canvas.width, (canvas.height - dh) / 2 + adjust.y * canvas.height, dw, dh);
+    ctx.save();
+    ctx.translate(canvas.width / 2 + adjust.x * canvas.width, canvas.height / 2 + adjust.y * canvas.height);
+    ctx.rotate((rotation * Math.PI) / 180);
+    ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+    ctx.restore();
   } else {
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   }

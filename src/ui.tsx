@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Brush, Eraser, Minus, Move, Palette, Paperclip, PenLine, Plus, Sparkles, Spline, Trash2, Undo2, X } from "lucide-react";
+import { Brush, Eraser, Minus, Move, Palette, Paperclip, PenLine, Plus, RotateCcw, RotateCw, Sparkles, Spline, Trash2, Undo2, X } from "lucide-react";
 import {
   PEN_COLORS,
   POLAROID_SIZES,
@@ -305,16 +305,32 @@ export function AdjustablePhoto({
   adjust: PhotoAdjust; onChange: (a: PhotoAdjust) => void; active: boolean;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
+  const [naturalAspect, setNaturalAspect] = useState<number | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<{ dist: number; zoom: number } | null>(null);
   // Latest adjust, so rapid pointermove events never use a stale closure.
   const adjustRef = useRef(adjust);
   adjustRef.current = adjust;
   const clamp = (a: PhotoAdjust): PhotoAdjust => ({
+    ...a,
     zoom: Math.max(0.4, Math.min(3, a.zoom)),
     x: Math.max(-0.8, Math.min(0.8, a.x)),
     y: Math.max(-0.8, Math.min(0.8, a.y)),
   });
+  // Match the baked save: a sideways photo is scaled so its rotated
+  // footprint covers the frame (object-cover alone would leave gaps).
+  const previewTransform = (): string => {
+    const rotation = adjust.rotation ?? 0;
+    let coverScale = 1;
+    if ((rotation === 90 || rotation === 270) && naturalAspect) {
+      const [aw, ah] = aspectRatio.split("/").map((v) => Number(v.trim()));
+      const frameAspect = aw && ah ? aw / ah : 1;
+      const upright = Math.max(frameAspect / naturalAspect, 1);
+      const sideways = Math.max(frameAspect, 1 / naturalAspect);
+      coverScale = sideways / upright;
+    }
+    return `translate(${adjust.x * 100}%, ${adjust.y * 100}%) scale(${adjust.zoom * coverScale}) rotate(${rotation}deg)`;
+  };
   return (
     <div
       ref={boxRef}
@@ -348,8 +364,9 @@ export function AdjustablePhoto({
     >
       <img
         src={src} alt={alt} draggable={false}
+        onLoad={(e) => setNaturalAspect(e.currentTarget.naturalWidth / Math.max(1, e.currentTarget.naturalHeight))}
         className="pointer-events-none absolute inset-0 h-full w-full select-none object-cover"
-        style={{ filter: filterCss, transform: `translate(${adjust.x * 100}%, ${adjust.y * 100}%) scale(${adjust.zoom})` }}
+        style={{ filter: filterCss, transform: previewTransform() }}
       />
     </div>
   );
@@ -408,6 +425,7 @@ export function PhotoAdjustControls({
         if (mx !== 0 || my !== 0) {
           const a = adjustRef.current;
           onChangeRef.current({
+            ...a,
             zoom: a.zoom,
             x: Math.max(-0.8, Math.min(0.8, a.x + mx * 0.45 * dt)),
             y: Math.max(-0.8, Math.min(0.8, a.y + my * 0.45 * dt)),
@@ -459,6 +477,26 @@ export function PhotoAdjustControls({
         >
           <Move size={15} /> {t("movePhoto")}
         </button>
+        <div className="flex gap-2">
+          {([
+            { delta: -90, label: t("rotatePhotoLeft"), Icon: RotateCcw },
+            { delta: 90, label: t("rotatePhotoRight"), Icon: RotateCw },
+          ] as const).map(({ delta, label, Icon }) => (
+            <button
+              key={delta}
+              type="button"
+              aria-label={label}
+              title={label}
+              onClick={() => onChange({
+                ...adjust,
+                rotation: ((((adjust.rotation ?? 0) + delta) % 360) + 360) % 360 as PhotoAdjust["rotation"],
+              })}
+              className="flex flex-1 items-center justify-center rounded-full bg-white px-3.5 py-2 text-sm font-semibold text-[#14171d] shadow-sm ring-1 ring-black/10"
+            >
+              <Icon size={16} />
+            </button>
+          ))}
+        </div>
         <label className="flex min-w-0 items-center gap-2 text-sm">
           <span className="shrink-0 font-semibold">{t("photoZoom")}</span>
           <input
