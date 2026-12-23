@@ -1949,7 +1949,7 @@ export function IdeaTab({
             />
           </label>
           <label
-            className="flex shrink-0 cursor-pointer items-center"
+            className="flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border-2 border-[var(--border)] bg-white/90 px-2.5"
             title="AI organize is unavailable in this local version"
           >
             <input
@@ -1958,10 +1958,12 @@ export function IdeaTab({
               checked={organize}
               disabled
               onChange={(e) => setOrganize(e.target.checked)}
-              className="h-3.5 w-3.5 shrink-0 accent-[#ff4d8d]"
-              style={{ width: 14, height: 14, minHeight: 14 }}
+              className="h-6 w-6 shrink-0 accent-[#ff4d8d]"
+              style={{ width: 24, height: 24, minHeight: 24 }}
             />
           </label>
+        </div>
+        <div className="mt-2 flex justify-end">
           <button
             type="button"
             aria-label={t("addToArchive")}
