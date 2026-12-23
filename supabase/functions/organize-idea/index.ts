@@ -7,7 +7,8 @@
 //
 // 필요한 secret (Supabase 대시보드 → Edge Functions → Secrets):
 //   GEMINI_API_KEY   Google AI Studio에서 발급한 무료 키 (필수)
-//   GEMINI_MODEL     선택. 기본값 gemini-flash-latest
+//   GEMINI_MODEL     선택. 기본값 gemini-2.5-flash-lite (덜 붐빔).
+//                    모델이 혼잡하면 다른 모델로 자동 폴백+재시도합니다.
 // SUPABASE_URL / service role 키는 Supabase가 자동으로 넣어줍니다.
 //
 // 배포: 대시보드 → Edge Functions → Deploy a new function → Via Editor
@@ -121,25 +122,46 @@ Deno.serve(async (req) => {
     });
   }
 
-  const model = Deno.env.get("GEMINI_MODEL") ?? "gemini-flash-latest";
-  const aiRes = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
-      body: JSON.stringify({
-        contents: [{ parts }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0.4 },
-      }),
-    },
-  );
-  if (!aiRes.ok) {
-    const errText = await aiRes.text().catch(() => "");
-    let detail = "";
-    try { detail = String(JSON.parse(errText)?.error?.message ?? "").slice(0, 200); } catch { detail = errText.slice(0, 200); }
-    return json({ error: "gemini_failed", status: aiRes.status, detail }, 502);
+  // 모델 폴백: 기본은 덜 붐비는 flash-lite. 혼잡(429/503/high demand)이면
+  // 잠깐 쉬고 재시도한 뒤 다음 모델로 넘어갑니다.
+  const preferred = Deno.env.get("GEMINI_MODEL") ?? "gemini-2.5-flash-lite";
+  const models = [...new Set([preferred, "gemini-2.5-flash-lite", "gemini-2.0-flash-lite", "gemini-2.5-flash", "gemini-flash-latest"])];
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  let aiBody: { candidates?: { content?: { parts?: { text?: string }[] } }[] } | null = null;
+  let lastStatus = 0;
+  let lastDetail = "";
+  outer:
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const aiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
+          body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig: { responseMimeType: "application/json", temperature: 0.4 },
+          }),
+        },
+      ).catch(() => null);
+      if (aiRes?.ok) {
+        aiBody = await aiRes.json().catch(() => null);
+        if (aiBody) break outer;
+        lastStatus = 502; lastDetail = "empty response";
+        continue;
+      }
+      lastStatus = aiRes?.status ?? 0;
+      const errText = aiRes ? await aiRes.text().catch(() => "") : "network error";
+      try { lastDetail = String(JSON.parse(errText)?.error?.message ?? "").slice(0, 200); } catch { lastDetail = errText.slice(0, 200); }
+      const busy = lastStatus === 429 || lastStatus === 503 || /high demand|overloaded|quota/i.test(lastDetail);
+      // 키 오류 등 재시도해도 안 되는 건 바로 중단
+      if (!busy && lastStatus >= 400 && lastStatus < 500) break outer;
+      if (attempt === 0) await sleep(1200);
+    }
   }
-  const aiBody = await aiRes.json().catch(() => null);
+  if (!aiBody) {
+    return json({ error: "gemini_failed", status: lastStatus, detail: lastDetail }, 502);
+  }
   const text = aiBody?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text ?? "").join("") ?? "";
   let parsed: Record<string, unknown>;
   try {
