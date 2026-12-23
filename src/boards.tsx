@@ -20,6 +20,7 @@ import {
   Lasso,
   Link2,
   Pencil,
+  RefreshCw,
   Scissors,
   Share2,
   Sparkles,
@@ -2218,6 +2219,10 @@ function IdeaCard({
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(idea.title);
   const [memo, setMemo] = useState(idea.memo);
+  const [editImages, setEditImages] = useState<string[]>(idea.imageUrls);
+  const addFileRef = useRef<HTMLInputElement>(null);
+  const replaceFileRef = useRef<HTMLInputElement>(null);
+  const replaceIndexRef = useRef<number | null>(null);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
   const organize = useMutation({
@@ -2234,8 +2239,33 @@ function IdeaCard({
     },
     onError: (e) => showNotice(errMsg(e, lang, t)),
   });
+  const addEditFiles = async (files: File[] | FileList | null) => {
+    if (!files) return;
+    try {
+      const prepared: string[] = [];
+      for (const file of Array.from(files).slice(0, 6 - editImages.length)) {
+        prepared.push((await prepareImage(file, 1200, "jpeg")).previewUrl);
+      }
+      setEditImages((prev) => [...prev, ...prepared].slice(0, 6));
+    } catch (e) {
+      showNotice(errMsg(e, lang, t));
+    }
+  };
+  const replaceEditFile = async (files: FileList | null) => {
+    const index = replaceIndexRef.current;
+    replaceIndexRef.current = null;
+    if (!files || files.length === 0 || index === null) return;
+    try {
+      const prepared = await prepareImage(files[0], 1200, "jpeg");
+      setEditImages((prev) =>
+        prev.map((url, i) => (i === index ? prepared.previewUrl : url)).slice(0, 6),
+      );
+    } catch (e) {
+      showNotice(errMsg(e, lang, t));
+    }
+  };
   const update = useMutation({
-    mutationFn: () => api.updateIdea({ id: idea.id, title, memo }),
+    mutationFn: () => api.updateIdea({ id: idea.id, title, memo, imageUrls: editImages.slice(0, 6) }),
     onSuccess: async () => {
       await invalidate();
       setEditing(false);
@@ -2264,7 +2294,7 @@ function IdeaCard({
 
   return (
     <article className="relative overflow-hidden rounded-3xl bg-white">
-      {idea.imageUrls[0] && (
+      {!editing && idea.imageUrls[0] && (
         <img
           src={idea.imageUrls[0]}
           alt={idea.title || t("ideaImage")}
@@ -2272,7 +2302,7 @@ function IdeaCard({
           loading="lazy"
         />
       )}
-      {idea.imageUrls.length > 1 && (
+      {!editing && idea.imageUrls.length > 1 && (
         <div className="flex gap-1.5 px-3 pt-2">
           {idea.imageUrls.slice(1).map((url, i) => (
             <img
@@ -2345,7 +2375,86 @@ function IdeaCard({
           </details>
         )}
         {editing && (
-          <div className="mt-2 space-y-2">
+          <div
+            className="mt-2 space-y-2"
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files).filter((f) =>
+                f.type.startsWith("image/"),
+              );
+              if (files.length > 0) {
+                e.preventDefault();
+                void addEditFiles(files);
+                showNotice(t("pastedImageAdded"));
+              }
+            }}
+          >
+            <div className="flex flex-wrap gap-2">
+              {editImages.map((url, i) => (
+                <div key={`${i}-${url.slice(0, 32)}`} className="relative">
+                  <img
+                    src={url}
+                    alt={t("attachedImage", { index: i + 1 })}
+                    className="h-24 w-24 rounded-2xl object-cover shadow"
+                  />
+                  <button
+                    type="button"
+                    aria-label={t("removeAttachedImage", { index: i + 1 })}
+                    title={t("removeAttachedImage", { index: i + 1 })}
+                    onClick={() => setEditImages(editImages.filter((_, j) => j !== i))}
+                    className="absolute -right-1.5 -top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-[#14171d] text-white"
+                  >
+                    <X size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("replaceIdeaImage", { index: i + 1 })}
+                    title={t("replaceIdeaImage", { index: i + 1 })}
+                    onClick={() => {
+                      replaceIndexRef.current = i;
+                      replaceFileRef.current?.click();
+                    }}
+                    className="absolute -bottom-1.5 -right-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-white text-[#14171d] shadow"
+                  >
+                    <RefreshCw size={14} />
+                  </button>
+                </div>
+              ))}
+              {editImages.length < 6 && (
+                <button
+                  type="button"
+                  aria-label={t("addIdeaImages")}
+                  title={t("addIdeaImages")}
+                  onClick={() => addFileRef.current?.click()}
+                  className="flex h-24 w-24 flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-[var(--border)] bg-white/90 text-[#14171d]"
+                >
+                  <ImagePlus size={22} />
+                  <span className="text-xs">{t("ideaImageCount", { count: editImages.length })}</span>
+                </button>
+              )}
+            </div>
+            <input
+              ref={addFileRef}
+              aria-label={t("addIdeaImages")}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                void addEditFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
+            <input
+              ref={replaceFileRef}
+              aria-label={t("replaceIdeaImage", { index: 1 })}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                void replaceEditFile(e.target.files);
+                e.target.value = "";
+              }}
+            />
             <input
               aria-label={t("editIdeaTitle")}
               value={title}
@@ -2372,7 +2481,12 @@ function IdeaCard({
               </button>
               <button
                 type="button"
-                onClick={() => setEditing(false)}
+                onClick={() => {
+                  setTitle(idea.title);
+                  setMemo(idea.memo);
+                  setEditImages(idea.imageUrls);
+                  setEditing(false);
+                }}
                 className="rounded-full bg-[var(--sky)] px-4 py-1.5 font-hand text-base"
               >
                 {t("cancel")}
@@ -2401,6 +2515,7 @@ function IdeaCard({
             onClick={() => {
               setTitle(idea.title);
               setMemo(idea.memo);
+              setEditImages(idea.imageUrls);
               setEditing(!editing);
             }}
             className="flex items-center gap-1 rounded-full bg-[var(--mint)] px-3 py-1.5 font-hand text-base"

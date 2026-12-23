@@ -501,13 +501,14 @@ export const api = {
     } catch (e) { idea.aiStatus = "failed"; idea.aiError = e instanceof Error ? e.message : String(e); }
     await save(); return { aiStatus: idea.aiStatus, aiError: idea.aiError };
   },
-  async updateIdea(args: { id: number; title?: string; memo?: string; sourceLabel?: string; folderColor?: string }) {
+  async updateIdea(args: { id: number; title?: string; memo?: string; sourceLabel?: string; folderColor?: string; imageUrls?: string[] }) {
     const db = await load(); const idea = db.ideas.find((x) => x.id === args.id);
     if (idea) {
       if (args.title !== undefined) idea.title = args.title;
       if (args.memo !== undefined) idea.memo = args.memo;
       if (args.sourceLabel !== undefined) idea.sourceLabel = args.sourceLabel.trim();
       if (args.folderColor !== undefined) idea.folderColor = args.folderColor.toLowerCase();
+      if (args.imageUrls !== undefined) idea.imageUrls = args.imageUrls.filter((u) => typeof u === "string" && u.length > 0).slice(0, 6);
       await save();
     }
     return { ok: true as const };
