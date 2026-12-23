@@ -32,7 +32,7 @@ import {
   type BrushKind,
   type Stroke,
 } from "./lib";
-import { Modal, PenToolbar, PhotoAdjustControls, StampFrame } from "./ui";
+import { GrainOverlay, GrainSlider, Modal, PenToolbar, PhotoAdjustControls, StampFrame } from "./ui";
 import { errorMessage, useLanguage, type TranslationKey } from "./i18n";
 
 type ShowNotice = (msg: string) => void;
@@ -44,6 +44,7 @@ const STAMP_FILTERS: { key: PolaroidFilter; labelKey: TranslationKey }[] = [
   { key: "mono", labelKey: "filterMono" },
   { key: "fade", labelKey: "filterFade" },
   { key: "vivid", labelKey: "filterVivid" },
+  { key: "noir", labelKey: "filterNoir" },
 ];
 
 /** Tiny deterministic placement differences, like stamps laid out by hand. */
@@ -144,12 +145,13 @@ export function StampTab({
     filter: PolaroidFilter;
     doodle: Stroke[];
     adjust: PhotoAdjust;
+    grain: number;
   }) => {
     const current = queue[0];
     if (!current || savingStamp) return;
     setSavingStamp(true);
     try {
-      const image = await applyPolaroidFilter(current, args.filter, args.adjust, 87 / 109);
+      const image = await applyPolaroidFilter(current, args.filter, args.adjust, 87 / 109, args.grain);
       const { id } = await api.addStamp({ image });
       if (args.doodle.length > 0) {
         await api.updateStamp({ id, doodle: args.doodle, rotation: 0 });
@@ -372,7 +374,7 @@ function StampCreationEditor({
   saving: boolean;
   showNotice: ShowNotice;
   onCancel: () => void;
-  onSave: (args: { filter: PolaroidFilter; doodle: Stroke[]; adjust: PhotoAdjust }) => void;
+  onSave: (args: { filter: PolaroidFilter; doodle: Stroke[]; adjust: PhotoAdjust; grain: number }) => void;
 }) {
   const { t } = useLanguage();
   const [filter, setFilter] = useState<PolaroidFilter>("none");
@@ -383,6 +385,7 @@ function StampCreationEditor({
   const [brush, setBrush] = useState<BrushKind>("pen");
   const [adjust, setAdjust] = useState<PhotoAdjust>(DEFAULT_PHOTO_ADJUST);
   const [adjusting, setAdjusting] = useState(false);
+  const [grain, setGrain] = useState(0);
 
   return (
     <Modal title={t("editPrint")} onClose={onCancel}>
@@ -393,6 +396,7 @@ function StampCreationEditor({
       )}
       <div className="mx-auto" style={{ maxWidth: 300 }}>
         <StampFrame imageUrl={image.previewUrl} alt={t("stampPhoto")} filterCss={POLAROID_FILTER_CSS[filter]} adjust={adjust} onAdjust={setAdjust} adjustActive={adjusting}>
+          <GrainOverlay grain={grain} />
           <DoodleCanvas
             strokes={doodle}
             onChange={setDoodle}
@@ -407,6 +411,7 @@ function StampCreationEditor({
       </div>
 
       <PhotoAdjustControls adjust={adjust} onChange={setAdjust} active={adjusting} onToggle={() => setAdjusting((v) => !v)} />
+      <GrainSlider grain={grain} onChange={setGrain} />
 
       <div
         role="group"
@@ -478,7 +483,7 @@ function StampCreationEditor({
           type="button"
           onClick={() => {
             void (async () => {
-              const filtered = await applyPolaroidFilter(image, filter, adjust, 87 / 109);
+              const filtered = await applyPolaroidFilter(image, filter, adjust, 87 / 109, grain);
               const canvas = await renderStampExport({
                 id: 0, imageUrl: `data:${filtered.mimeType};base64,${filtered.dataBase64}`,
                 doodle, rotation: 0, createdAt: "",
@@ -493,7 +498,7 @@ function StampCreationEditor({
         </button>
         <button
           type="button"
-          onClick={() => onSave({ filter, doodle, adjust })}
+          onClick={() => onSave({ filter, doodle, adjust, grain })}
           disabled={saving}
           className="flex-1 rounded-full bg-[#14171d] px-5 py-2.5 text-sm font-semibold text-white shadow-sm disabled:opacity-50"
         >

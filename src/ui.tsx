@@ -889,3 +889,42 @@ export function TabBackgroundPicker({
     </div>
   );
 }
+
+/** Film-grain preview overlay for the creation editors. The saved image
+ *  gets real per-pixel noise in applyPolaroidFilter; this only previews
+ *  the strength. */
+export function GrainOverlay({ grain }: { grain: number }) {
+  if (grain <= 0) return null;
+  const noiseSvg =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E";
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 z-[2]"
+      style={{
+        backgroundImage: `url("${noiseSvg}")`,
+        backgroundSize: "160px 160px",
+        opacity: grain * 0.55,
+        mixBlendMode: "overlay",
+      }}
+    />
+  );
+}
+
+/** Grain strength slider (0..1), separate from the filter choice. */
+export function GrainSlider({ grain, onChange }: { grain: number; onChange: (g: number) => void }) {
+  const { t } = useLanguage();
+  return (
+    <label className="mt-3 flex items-center gap-3 rounded-3xl bg-white/70 px-4 py-3 text-sm shadow-sm ring-1 ring-black/10">
+      <span className="shrink-0 font-semibold">{t("grain")}</span>
+      <input
+        aria-label={t("grain")}
+        type="range" min={0} max={100} step={1}
+        value={Math.round(grain * 100)}
+        onChange={(e) => onChange(Number(e.target.value) / 100)}
+        className="min-w-0 flex-1 accent-[#14171d]"
+      />
+      <span className="w-8 shrink-0 text-right tabular-nums">{Math.round(grain * 100)}</span>
+    </label>
+  );
+}

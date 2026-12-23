@@ -327,7 +327,7 @@ export async function prepareImage(
   }
 }
 
-export type PolaroidFilter = "none" | "warm" | "mono" | "fade" | "vivid";
+export type PolaroidFilter = "none" | "warm" | "mono" | "fade" | "vivid" | "noir";
 
 /** CSS preview approximation for each print filter. */
 export const POLAROID_FILTER_CSS: Record<PolaroidFilter, string> = {
@@ -336,6 +336,9 @@ export const POLAROID_FILTER_CSS: Record<PolaroidFilter, string> = {
   mono: "grayscale(1) contrast(1.06)",
   fade: "saturate(0.68) contrast(0.88) brightness(1.1)",
   vivid: "saturate(1.38) contrast(1.1)",
+  // Estimated from a before/after reference: highlights ~248->171,
+  // midtones ~142->59, saturation roughly halved, blacks crushed.
+  noir: "saturate(0.55) brightness(0.58) contrast(1.32)",
 };
 
 /**
@@ -353,9 +356,10 @@ export async function applyPolaroidFilter(
   filter: PolaroidFilter,
   adjust?: PhotoAdjust,
   aspect?: number,
+  grain = 0,
 ): Promise<{ dataBase64: string; mimeType: string }> {
   const framed = Boolean(adjust && aspect);
-  if (filter === "none" && !framed) {
+  if (filter === "none" && !framed && grain <= 0) {
     return { dataBase64: image.dataBase64, mimeType: image.mimeType };
   }
   const img = await loadImage(image.previewUrl);
@@ -391,7 +395,7 @@ export async function applyPolaroidFilter(
   } else {
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   }
-  if (filter === "none") {
+  if (filter === "none" && grain <= 0) {
     const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
     return { dataBase64: dataUrl.split(",")[1] ?? "", mimeType: "image/jpeg" };
   }
@@ -416,10 +420,24 @@ export async function applyPolaroidFilter(
       data[i] = clamp((r * 0.72 + gray * 0.28) * 0.88 + 30);
       data[i + 1] = clamp((g * 0.72 + gray * 0.28) * 0.88 + 30);
       data[i + 2] = clamp((b * 0.72 + gray * 0.28) * 0.88 + 30);
-    } else {
+    } else if (filter === "vivid") {
       data[i] = clamp((gray + (r - gray) * 1.38 - 128) * 1.1 + 128);
       data[i + 1] = clamp((gray + (g - gray) * 1.38 - 128) * 1.1 + 128);
       data[i + 2] = clamp((gray + (b - gray) * 1.38 - 128) * 1.1 + 128);
+    } else if (filter === "noir") {
+      // Desaturate to ~55%, then a dark gamma curve with crushed blacks:
+      // 248->~165, 174->~88, 142->~62, 80->~26 (reference estimate).
+      const tone = (v: number) => 255 * 0.68 * Math.pow(clamp(v) / 255, 1.6) + 2;
+      data[i] = clamp(tone(gray + (r - gray) * 0.55));
+      data[i + 1] = clamp(tone(gray + (g - gray) * 0.55));
+      data[i + 2] = clamp(tone(gray + (b - gray) * 0.55));
+    }
+    if (grain > 0) {
+      // Monochrome film grain, independent of the chosen filter.
+      const noise = (Math.random() - 0.5) * 2 * grain * 42;
+      data[i] = clamp((data[i] ?? 0) + noise);
+      data[i + 1] = clamp((data[i + 1] ?? 0) + noise);
+      data[i + 2] = clamp((data[i + 2] ?? 0) + noise);
     }
   }
   ctx.putImageData(pixels, 0, 0);

@@ -63,6 +63,8 @@ import {
   AdjustablePhoto,
   FolderColorPicker,
   FolderVisual,
+  GrainOverlay,
+  GrainSlider,
   Modal,
   PASTELS,
   PenToolbar,
@@ -228,13 +230,14 @@ export function PolaroidTab({
     date: string;
     doodle: Stroke[];
     adjust: PhotoAdjust;
+    grain: number;
   }) => {
     const current = queue[0];
     if (!current || savingPrint) return;
     setSavingPrint(true);
     try {
       const [aw, ah] = POLAROID_SIZES[args.size].imageAspect.split("/").map(Number);
-      const image = await applyPolaroidFilter(current, args.filter, args.adjust, (aw ?? 1) / (ah ?? 1));
+      const image = await applyPolaroidFilter(current, args.filter, args.adjust, (aw ?? 1) / (ah ?? 1), args.grain);
       const { id } = await api.addPolaroid({ image, caption: "", size: args.size });
       await api.updatePolaroid({
         id,
@@ -475,6 +478,7 @@ const PRINT_FILTERS: { key: PolaroidFilter; labelKey: TranslationKey }[] = [
   { key: "mono", labelKey: "filterMono" },
   { key: "fade", labelKey: "filterFade" },
   { key: "vivid", labelKey: "filterVivid" },
+  { key: "noir", labelKey: "filterNoir" },
 ];
 
 const PRINT_SIZE_SHAPES: Record<PolaroidSize, string> = {
@@ -505,6 +509,7 @@ function PolaroidCreationEditor({
     date: string;
     doodle: Stroke[];
     adjust: PhotoAdjust;
+    grain: number;
   }) => void;
 }) {
   const { t } = useLanguage();
@@ -519,6 +524,7 @@ function PolaroidCreationEditor({
   const [brush, setBrush] = useState<BrushKind>("pen");
   const [adjust, setAdjust] = useState<PhotoAdjust>(DEFAULT_PHOTO_ADJUST);
   const [adjusting, setAdjusting] = useState(false);
+  const [grain, setGrain] = useState(0);
 
   return (
     <Modal title={t("editPrint")} onClose={onCancel}>
@@ -541,6 +547,7 @@ function PolaroidCreationEditor({
             onChange={setAdjust}
             active={adjusting}
           />
+          <GrainOverlay grain={grain} />
           <PolaroidFramePhoto size={size} />
           <DoodleCanvas
             strokes={doodle}
@@ -589,6 +596,7 @@ function PolaroidCreationEditor({
       </div>
 
       <PhotoAdjustControls adjust={adjust} onChange={setAdjust} active={adjusting} onToggle={() => setAdjusting((v) => !v)} />
+      <GrainSlider grain={grain} onChange={setGrain} />
 
       <div
         role="group"
@@ -683,7 +691,7 @@ function PolaroidCreationEditor({
           onClick={() => {
             void (async () => {
               const [aw, ah] = POLAROID_SIZES[size].imageAspect.split("/").map(Number);
-              const filtered = await applyPolaroidFilter(image, filter, adjust, (aw ?? 1) / (ah ?? 1));
+              const filtered = await applyPolaroidFilter(image, filter, adjust, (aw ?? 1) / (ah ?? 1), grain);
               const canvas = await renderPolaroidExport({
                 id: 0, imageUrl: `data:${filtered.mimeType};base64,${filtered.dataBase64}`,
                 caption, date, doodle, rotation: 0, size, createdAt: "",
@@ -698,7 +706,7 @@ function PolaroidCreationEditor({
         </button>
         <button
           type="button"
-          onClick={() => onSave({ size, filter, caption, date, doodle, adjust })}
+          onClick={() => onSave({ size, filter, caption, date, doodle, adjust, grain })}
           disabled={saving}
           className="flex-1 rounded-full bg-[#14171d] px-5 py-2.5 text-sm font-semibold text-white shadow-sm disabled:opacity-50"
         >
