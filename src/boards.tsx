@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api";
+import { aiAvailable } from "./ai";
 import { CutoutEditor, DoodleCanvas } from "./canvas";
 import {
   POLAROID_FILTER_CSS,
@@ -1807,7 +1808,8 @@ export function IdeaTab({
   const [openIdeaId, setOpenIdeaId] = useState<number | null>(null);
   const [sourceUrl, setSourceUrl] = useState("");
   const [images, setImages] = useState<PreparedImage[]>([]);
-  const [organize, setOrganize] = useState(false); // AI organize needs a server; unavailable in this static build.
+  const [organize, setOrganize] = useState(false);
+  const aiOn = aiAvailable();
   const [query, setQuery] = useState("");
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
@@ -1950,13 +1952,13 @@ export function IdeaTab({
           </label>
           <label
             className="flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border-2 border-[var(--border)] bg-white/90 px-2.5"
-            title="AI organize is unavailable in this local version"
+            title={aiOn ? t("aiOrganize") : "AI organize needs admin sign-in"}
           >
             <input
               type="checkbox"
               aria-label={t("aiOrganize")}
-              checked={organize}
-              disabled
+              checked={organize && aiOn}
+              disabled={!aiOn}
               onChange={(e) => setOrganize(e.target.checked)}
               className="h-6 w-6 shrink-0 accent-[#ff4d8d]"
               style={{ width: 24, height: 24, minHeight: 24 }}
@@ -2291,7 +2293,7 @@ function IdeaCard({
           <button
             type="button"
             onClick={() => organize.mutate()}
-            disabled title="AI organize is unavailable in this local version"
+            disabled={!aiAvailable() || organize.isPending} title={aiAvailable() ? t("aiAgain") : "AI organize needs admin sign-in"}
             className="flex items-center gap-1 rounded-full bg-[var(--lavender)] px-3 py-1.5 font-hand text-base disabled:opacity-50"
           >
             <Sparkles size={15} /> {organize.isPending ? t("organizing") : t("aiAgain")}

@@ -7,6 +7,7 @@
 // Without config or sign-in this stays exactly the local-only build.
 
 import { rpc, serverEnabled, session } from "./supabase";
+import { organizeWithAi } from "./ai";
 
 type ImageInput = { dataBase64: string; mimeType: string };
 type Stroke = { color: string; width: number; erase: boolean; brush?: "pen" | "glow" | "wobble" | "crayon"; points: [number, number][] };
@@ -417,11 +418,32 @@ export const api = {
     const db = await load(); const memo = args.memo ?? ""; const images = args.images ?? [];
     if (!memo.trim() && images.length === 0 && !(args.sourceUrl ?? "").trim()) throw new Error("메모나 이미지 중 하나는 넣어줘요.");
     const id = nextId(db, "idea");
-    db.ideas.push({ id, title: memo.trim().split("\n")[0]?.slice(0, 60) ?? "", memo, source: args.source ?? "other", sourceUrl: args.sourceUrl ?? "", sourceLabel: (args.sourceLabel ?? "").trim(), folderColor: "#e3d3ae", imageUrls: images.map(dataUrl), summary: "", tags: [] as string[], palette: [] as string[], usePoint: "", aiStatus: "none" as const, createdAt: now() });
-    await save(); return { id, aiStatus: "none" as "none" | "done" | "failed" };
+    const idea = { id, title: memo.trim().split("\n")[0]?.slice(0, 60) ?? "", memo, source: args.source ?? "other", sourceUrl: args.sourceUrl ?? "", sourceLabel: (args.sourceLabel ?? "").trim(), folderColor: "#e3d3ae", imageUrls: images.map(dataUrl), summary: "", tags: [] as string[], palette: [] as string[], usePoint: "", aiStatus: "none" as "none" | "done" | "failed", createdAt: now() };
+    db.ideas.push(idea);
+    await save();
+    if (!args.organize) return { id, aiStatus: idea.aiStatus };
+    try {
+      const ai = await organizeWithAi({ memo, sourceLabel: idea.sourceLabel, sourceUrl: idea.sourceUrl, images });
+      if (ai.title) idea.title = ai.title;
+      idea.summary = ai.summary; idea.tags = ai.tags; idea.palette = ai.palette; idea.usePoint = ai.usePoint;
+      idea.aiStatus = "done";
+    } catch { idea.aiStatus = "failed"; } // 실패해도 수동 저장은 유지
+    await save(); return { id, aiStatus: idea.aiStatus };
   },
-  async organizeIdea(_args: { id: number; image?: ImageInput }): Promise<{ aiStatus: "done" | "failed" }> {
-    throw new Error("AI organize is unavailable in this local version.");
+  async organizeIdea(args: { id: number; image?: ImageInput }): Promise<{ aiStatus: "done" | "failed" }> {
+    const db = await load(); const idea = db.ideas.find((x) => x.id === args.id);
+    if (!idea) return { aiStatus: "failed" };
+    try {
+      const images = args.image ? [args.image] : idea.imageUrls.slice(0, 3).flatMap((u) => {
+        const m = /^data:([^;]+);base64,(.*)$/.exec(u);
+        return m ? [{ mimeType: m[1], dataBase64: m[2] }] : [];
+      });
+      const ai = await organizeWithAi({ memo: idea.memo, sourceLabel: idea.sourceLabel, sourceUrl: idea.sourceUrl, images });
+      if (ai.title) idea.title = ai.title;
+      idea.summary = ai.summary; idea.tags = ai.tags; idea.palette = ai.palette; idea.usePoint = ai.usePoint;
+      idea.aiStatus = "done";
+    } catch { idea.aiStatus = "failed"; }
+    await save(); return { aiStatus: idea.aiStatus };
   },
   async updateIdea(args: { id: number; title?: string; memo?: string; sourceLabel?: string; folderColor?: string }) {
     const db = await load(); const idea = db.ideas.find((x) => x.id === args.id);
