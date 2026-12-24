@@ -10,6 +10,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   BookHeart,
   Camera,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Circle,
   ExternalLink,
@@ -2267,6 +2269,8 @@ function IdeaCard({
   const [title, setTitle] = useState(idea.title);
   const [memo, setMemo] = useState(idea.memo);
   const [editImages, setEditImages] = useState<string[]>(idea.imageUrls);
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const viewerTouchX = useRef<number | null>(null);
   const addFileRef = useRef<HTMLInputElement>(null);
   const replaceFileRef = useRef<HTMLInputElement>(null);
   const replaceIndexRef = useRef<number | null>(null);
@@ -2339,27 +2343,155 @@ function IdeaCard({
     onError: (e) => showNotice(errMsg(e, lang, t)),
   });
 
+  const viewerImages = editing ? editImages : idea.imageUrls;
+  const viewerOpen =
+    viewerIndex !== null && viewerImages.length > 0
+      ? Math.min(viewerIndex, viewerImages.length - 1)
+      : null;
+  const stepViewer = (delta: number) => {
+    if (viewerOpen === null || viewerImages.length === 0) return;
+    setViewerIndex(
+      (viewerOpen + delta + viewerImages.length) % viewerImages.length,
+    );
+  };
+  useEffect(() => {
+    if (viewerOpen === null) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setViewerIndex(null);
+      if (e.key === "ArrowLeft") stepViewer(-1);
+      if (e.key === "ArrowRight") stepViewer(1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   return (
     <article className="relative overflow-hidden rounded-3xl bg-white">
       {!editing && idea.imageUrls[0] && (
-        <img
-          src={idea.imageUrls[0]}
-          alt={idea.title || t("ideaImage")}
-          className="w-full object-cover"
-          loading="lazy"
-        />
+        <button
+          type="button"
+          aria-label={t("ideaImageIndex", { index: 1 })}
+          onClick={() => setViewerIndex(0)}
+          className="block w-full cursor-zoom-in"
+        >
+          <img
+            src={idea.imageUrls[0]}
+            alt={idea.title || t("ideaImage")}
+            className="w-full object-cover"
+            loading="lazy"
+          />
+        </button>
       )}
       {!editing && idea.imageUrls.length > 1 && (
         <div className="flex gap-1.5 px-3 pt-2">
           {idea.imageUrls.slice(1).map((url, i) => (
-            <img
+            <button
               key={i}
-              src={url}
-              alt={t("ideaImageIndex", { index: i + 2 })}
-              className="h-16 w-16 rounded-xl object-cover"
-              loading="lazy"
-            />
+              type="button"
+              aria-label={t("ideaImageIndex", { index: i + 2 })}
+              onClick={() => setViewerIndex(i + 1)}
+              className="shrink-0 cursor-zoom-in"
+            >
+              <img
+                src={url}
+                alt={t("ideaImageIndex", { index: i + 2 })}
+                className="h-16 w-16 rounded-xl object-cover"
+                loading="lazy"
+              />
+            </button>
           ))}
+        </div>
+      )}
+      {viewerOpen !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("ideaImageIndex", { index: viewerOpen + 1 })}
+          className="fixed inset-0 z-[70] flex flex-col bg-black/95"
+          onClick={() => setViewerIndex(null)}
+          onPointerDown={(e) => {
+            viewerTouchX.current = e.clientX;
+          }}
+          onPointerUp={(e) => {
+            const start = viewerTouchX.current;
+            viewerTouchX.current = null;
+            if (start === null) return;
+            const dx = e.clientX - start;
+            if (Math.abs(dx) > 48) stepViewer(dx < 0 ? 1 : -1);
+          }}
+          style={{ touchAction: "pan-y" }}
+        >
+          <div className="flex items-center justify-between px-4 pb-2 pt-safe">
+            <span className="font-typewriter text-sm text-white/80">
+              {viewerOpen + 1} / {viewerImages.length}
+            </span>
+            <button
+              type="button"
+              aria-label={t("close")}
+              onClick={(e) => {
+                e.stopPropagation();
+                setViewerIndex(null);
+              }}
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white"
+            >
+              <X size={22} />
+            </button>
+          </div>
+          <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
+            <img
+              src={viewerImages[viewerOpen]}
+              alt={t("ideaImageIndex", { index: viewerOpen + 1 })}
+              className="max-h-full max-w-full select-none object-contain"
+              draggable={false}
+              onClick={(e) => e.stopPropagation()}
+            />
+            {viewerImages.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  aria-label="previous image"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    stepViewer(-1);
+                  }}
+                  className="absolute left-2 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white"
+                >
+                  <ChevronLeft size={26} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="next image"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    stepViewer(1);
+                  }}
+                  className="absolute right-2 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white"
+                >
+                  <ChevronRight size={26} />
+                </button>
+              </>
+            )}
+          </div>
+          {viewerImages.length > 1 && (
+            <div
+              className="flex justify-center gap-1.5 overflow-x-auto px-4 pb-safe pt-2"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {viewerImages.map((url, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  aria-label={t("ideaImageIndex", { index: i + 1 })}
+                  onClick={() => setViewerIndex(i)}
+                  className={`shrink-0 overflow-hidden rounded-lg ${
+                    i === viewerOpen ? "ring-2 ring-white" : "opacity-50"
+                  }`}
+                >
+                  <img src={url} alt="" className="h-14 w-14 object-cover" />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
       <div className="p-4">
@@ -2438,11 +2570,18 @@ function IdeaCard({
             <div className="flex flex-wrap gap-2">
               {editImages.map((url, i) => (
                 <div key={`${i}-${url.slice(0, 32)}`} className="relative">
-                  <img
-                    src={url}
-                    alt={t("attachedImage", { index: i + 1 })}
-                    className="h-24 w-24 rounded-2xl object-cover shadow"
-                  />
+                  <button
+                    type="button"
+                    aria-label={t("ideaImageIndex", { index: i + 1 })}
+                    onClick={() => setViewerIndex(i)}
+                    className="block cursor-zoom-in"
+                  >
+                    <img
+                      src={url}
+                      alt={t("attachedImage", { index: i + 1 })}
+                      className="h-24 w-24 rounded-2xl object-cover shadow"
+                    />
+                  </button>
                   <button
                     type="button"
                     aria-label={t("removeAttachedImage", { index: i + 1 })}
