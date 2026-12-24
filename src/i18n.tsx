@@ -272,7 +272,7 @@ const en = {
   aiOrganizing: "AI is organizing…",
   addToArchive: "Archive it",
   searchIdeas: "Search ideas",
-  showTags: "Tags",
+  showFolderColors: "Folder colors",
   searchIdeasPlaceholder: "Title, tag, memo",
   all: "All",
   ideaBoardEmpty: "Nothing here.",

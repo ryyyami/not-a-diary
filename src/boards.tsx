@@ -25,9 +25,9 @@ import {
   RefreshCw,
   Scissors,
   Share2,
+  Palette,
   Sparkles,
   Star,
-  Tag,
   Trash2,
   X,
 } from "lucide-react";
@@ -1959,8 +1959,8 @@ export function IdeaTab({
   const [organize, setOrganize] = useState(false);
   const aiOn = aiAvailable();
   const [query, setQuery] = useState("");
-  const [tagFilter, setTagFilter] = useState<string | null>(null);
-  const [tagsOpen, setTagsOpen] = useState(false);
+  const [colorFilter, setColorFilter] = useState<string | null>(null);
+  const [colorsOpen, setColorsOpen] = useState(false);
   const [formError, setFormError] = useState("");
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
@@ -2014,9 +2014,26 @@ export function IdeaTab({
     addIdea.mutate();
   };
 
-  const allTags = Array.from(new Set(state.ideas.flatMap((i) => i.tags)));
+  const folderColorOf = (idea: Idea) =>
+    /^#[0-9a-fA-F]{6}$/.test(idea.folderColor)
+      ? idea.folderColor.toLowerCase()
+      : "#e3d3ae";
+  const folderColors = Array.from(
+    state.ideas.reduce((counts, idea) => {
+      const color = folderColorOf(idea);
+      counts.set(color, (counts.get(color) ?? 0) + 1);
+      return counts;
+    }, new Map<string, number>()),
+  );
+  // If the filtered color no longer exists (recolored/deleted), clear it
+  // so the board never gets stuck empty with no matching swatch.
+  useEffect(() => {
+    if (colorFilter && !folderColors.some(([color]) => color === colorFilter)) {
+      setColorFilter(null);
+    }
+  }, [colorFilter, folderColors]);
   const filtered = state.ideas.filter((idea) => {
-    if (tagFilter && !idea.tags.includes(tagFilter)) return false;
+    if (colorFilter && folderColorOf(idea) !== colorFilter) return false;
     if (!query.trim()) return true;
     const hay = `${idea.title} ${idea.memo} ${idea.summary} ${idea.sourceLabel} ${idea.tags.join(" ")}`;
     return hay.toLowerCase().includes(query.trim().toLowerCase());
@@ -2165,49 +2182,57 @@ export function IdeaTab({
             />
             <button
               type="button"
-              aria-label={t("showTags")}
-              title={t("showTags")}
-              aria-expanded={tagsOpen}
-              aria-pressed={tagsOpen}
-              onClick={() => setTagsOpen((v) => !v)}
+              aria-label={t("showFolderColors")}
+              title={t("showFolderColors")}
+              aria-expanded={colorsOpen}
+              aria-pressed={colorsOpen}
+              onClick={() => setColorsOpen((v) => !v)}
               className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full shadow-sm transition ${
-                tagsOpen || tagFilter
+                colorsOpen || colorFilter
                   ? "bg-[#14171d] text-white"
                   : "bg-white text-[#14171d]"
               }`}
             >
-              <Tag size={19} />
-              {tagFilter && !tagsOpen && (
+              <Palette size={19} />
+              {colorFilter && !colorsOpen && (
                 <span
                   aria-hidden="true"
-                  className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#ff4d8d]"
+                  className="absolute right-1 top-1 h-3 w-3 rounded-full border border-white"
+                  style={{ backgroundColor: colorFilter }}
                 />
               )}
             </button>
           </div>
-          {tagsOpen && allTags.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
+          {colorsOpen && folderColors.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                aria-pressed={tagFilter === null}
-                onClick={() => setTagFilter(null)}
-                className={`rounded-full px-3 py-1 font-hand text-base ${
-                  tagFilter === null ? "bg-[#14171d] text-white" : "bg-white shadow-sm"
+                aria-pressed={colorFilter === null}
+                onClick={() => setColorFilter(null)}
+                className={`flex h-11 items-center rounded-full px-4 font-hand text-base ${
+                  colorFilter === null ? "bg-[#14171d] text-white" : "bg-white shadow-sm"
                 }`}
               >
                 {t("all")}
               </button>
-              {allTags.map((tag) => (
+              {folderColors.map(([color, count]) => (
                 <button
-                  key={tag}
+                  key={color}
                   type="button"
-                  aria-pressed={tagFilter === tag}
-                  onClick={() => setTagFilter(tagFilter === tag ? null : tag)}
-                  className={`rounded-full px-3 py-1 font-hand text-base ${
-                    tagFilter === tag ? "bg-[var(--accent)] text-white" : "bg-white shadow-sm"
+                  aria-label={`${t("folderColor")} ${color} (${count})`}
+                  title={`${color} (${count})`}
+                  aria-pressed={colorFilter === color}
+                  onClick={() => setColorFilter(colorFilter === color ? null : color)}
+                  className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full shadow-sm transition ${
+                    colorFilter === color
+                      ? "ring-[3px] ring-[#14171d] ring-offset-2 ring-offset-transparent"
+                      : ""
                   }`}
+                  style={{ backgroundColor: color }}
                 >
-                  #{tag}
+                  <span className="rounded-full bg-white/85 px-1.5 font-hand text-sm leading-tight text-[#14171d]">
+                    {count}
+                  </span>
                 </button>
               ))}
             </div>
@@ -2235,15 +2260,7 @@ export function IdeaTab({
               title={openIdea.title || t("untitledIdea")}
               onClose={() => setOpenIdeaId(null)}
             >
-              <IdeaCard
-                idea={openIdea}
-                index={0}
-                showNotice={showNotice}
-                onTag={(tag) => {
-                  setTagFilter(tag);
-                  setOpenIdeaId(null);
-                }}
-              />
+              <IdeaCard idea={openIdea} index={0} showNotice={showNotice} />
             </Modal>
           );
         })()}
@@ -2255,12 +2272,10 @@ function IdeaCard({
   idea,
   index,
   showNotice,
-  onTag,
 }: {
   idea: Idea;
   index: number;
   showNotice: ShowNotice;
-  onTag: (tag: string) => void;
 }) {
   const { lang, t } = useLanguage();
   const queryClient = useQueryClient();
@@ -2529,14 +2544,12 @@ function IdeaCard({
         {idea.tags.length > 0 && (
           <div className="mt-2.5 flex flex-wrap gap-1.5">
             {idea.tags.map((tag) => (
-              <button
+              <span
                 key={tag}
-                type="button"
-                onClick={() => onTag(tag)}
                 className="rounded-full bg-[var(--pink)]/70 px-2.5 py-0.5 font-hand text-base"
               >
                 #{tag}
-              </button>
+              </span>
             ))}
           </div>
         )}
