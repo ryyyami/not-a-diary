@@ -2215,12 +2215,12 @@ export function IdeaTab({
               >
                 {t("all")}
               </button>
-              {folderColors.map(([color, count]) => (
+              {folderColors.map(([color]) => (
                 <button
                   key={color}
                   type="button"
-                  aria-label={`${t("folderColor")} ${color} (${count})`}
-                  title={`${color} (${count})`}
+                  aria-label={`${t("folderColor")} ${color}`}
+                  title={color}
                   aria-pressed={colorFilter === color}
                   onClick={() => setColorFilter(colorFilter === color ? null : color)}
                   className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full shadow-sm transition ${
@@ -2229,11 +2229,7 @@ export function IdeaTab({
                       : ""
                   }`}
                   style={{ backgroundColor: color }}
-                >
-                  <span className="rounded-full bg-white/85 px-1.5 font-hand text-sm leading-tight text-[#14171d]">
-                    {count}
-                  </span>
-                </button>
+                />
               ))}
             </div>
           )}
