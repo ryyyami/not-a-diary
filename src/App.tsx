@@ -2694,7 +2694,7 @@ function DiaryEditor({
         showNotice={showNotice}
         open={stickerDrawerOpen}
         onClose={() => setStickerDrawerOpen(false)}
-        onAttachSticker={(id, aspect) => addItem("sticker", id, aspect)}
+        onAttachSticker={(id, aspect, scale) => addItem("sticker", id, aspect, scale)}
         onAttachPolaroid={(id, aspect) => addItem("polaroid", id, aspect)}
         onAttachStamp={(id, aspect) => addItem("stamp", id, aspect)}
         onImportPhoto={() => photoImportRef.current?.click()}

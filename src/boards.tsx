@@ -37,9 +37,11 @@ import {
   STAR_CLIP_PATH,
   POLAROID_SIZES,
   STAMP,
+  CHRISTMAS_STICKERS,
   TAPE_KINDS,
   applyPolaroidFilter,
   DEFAULT_PHOTO_ADJUST,
+  drawChristmasSticker,
   drawNumberSticker,
   drawTape,
   isBasicSticker,
@@ -63,6 +65,7 @@ import {
 } from "./lib";
 import {
   AdjustablePhoto,
+  BasicSticker,
   FolderColorPicker,
   FolderVisual,
   GrainOverlay,
@@ -1227,7 +1230,7 @@ export function StickerDrawer({
   showNotice: ShowNotice;
   open: boolean;
   onClose: () => void;
-  onAttachSticker: (id: number, aspect: number) => void;
+  onAttachSticker: (id: number, aspect: number, scale?: number) => void;
   onAttachPolaroid: (id: number, aspect: number) => void;
   onAttachStamp: (id: number, aspect: number) => void;
   onImportPhoto: () => void;
@@ -1310,6 +1313,7 @@ export function StickerDrawer({
     draw: (ctx: CanvasRenderingContext2D, width: number, height: number) => void,
     width: number,
     height: number,
+    scale?: number,
   ) => {
     if (placing) return;
     setPlacing(true);
@@ -1338,7 +1342,7 @@ export function StickerDrawer({
         id = result.id;
         await queryClient.invalidateQueries({ queryKey: ["state"] });
       }
-      onAttachSticker(id, aspect);
+      onAttachSticker(id, aspect, scale);
     } catch (e) {
       showNotice(errMsg(e, lang, t));
     } finally {
@@ -1391,6 +1395,16 @@ export function StickerDrawer({
       (ctx, width, height) => drawTape(ctx, width, height, kind),
       560,
       180,
+    );
+
+  const placeChristmasSticker = (sticker: (typeof CHRISTMAS_STICKERS)[number]) =>
+    placeBasicSticker(
+      `xmas:${sticker.kind}`,
+      sticker.aspect,
+      (ctx, width, height) => drawChristmasSticker(ctx, width, height, sticker.kind),
+      sticker.width,
+      sticker.height,
+      sticker.scale,
     );
 
   const saveSticker = useMutation({
@@ -1717,6 +1731,39 @@ export function StickerDrawer({
                       style={{ transform: `rotate(${i % 2 ? 1.2 : -1.2}deg)` }}
                     >
                       <TapePreview kind={kind} />
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-4 grid grid-cols-3 items-end gap-3 px-1">
+                  {CHRISTMAS_STICKERS.slice(0, 3).map((sticker) => (
+                    <button
+                      key={sticker.kind}
+                      type="button"
+                      aria-label={sticker.label}
+                      disabled={placing}
+                      onClick={() => void placeChristmasSticker(sticker)}
+                      className="w-full drop-shadow-[0_4px_7px_rgba(15,23,42,0.2)] transition hover:-translate-y-0.5 disabled:opacity-60"
+                      style={{ aspectRatio: `1 / ${sticker.aspect}` }}
+                    >
+                      <BasicSticker name={`xmas:${sticker.kind}`} />
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-3 space-y-2 px-1">
+                  {CHRISTMAS_STICKERS.slice(3).map((sticker, i) => (
+                    <button
+                      key={sticker.kind}
+                      type="button"
+                      aria-label={sticker.label}
+                      disabled={placing}
+                      onClick={() => void placeChristmasSticker(sticker)}
+                      className="block w-full drop-shadow-[0_3px_5px_rgba(15,23,42,0.18)] transition hover:-translate-y-0.5 disabled:opacity-60"
+                      style={{
+                        aspectRatio: `1 / ${sticker.aspect}`,
+                        transform: `rotate(${i % 2 ? 0.7 : -0.7}deg)`,
+                      }}
+                    >
+                      <BasicSticker name={`xmas:${sticker.kind}`} />
                     </button>
                   ))}
                 </div>

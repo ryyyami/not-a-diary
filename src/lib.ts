@@ -787,8 +787,29 @@ export function parseTapeSticker(name: string): TapeKind | null {
   return (TAPE_KINDS as readonly string[]).includes(kind) ? (kind as TapeKind) : null;
 }
 
+export const CHRISTMAS_STICKERS = [
+  { kind: "stamp", label: "Christmas tree stamp sticker", aspect: 1.24, scale: 0.2, width: 480, height: 595 },
+  { kind: "dec-24", label: "December 24 sticker", aspect: 1, scale: 0.19, width: 560, height: 560 },
+  { kind: "star-25", label: "December 25 star sticker", aspect: 0.88, scale: 0.2, width: 560, height: 493 },
+  { kind: "tape-silent-night", label: "Silent night masking tape sticker", aspect: 0.16, scale: 0.46, width: 900, height: 144 },
+  { kind: "tape-silver-snow", label: "Silver snow masking tape sticker", aspect: 0.16, scale: 0.46, width: 900, height: 144 },
+] as const;
+export type ChristmasStickerKind = (typeof CHRISTMAS_STICKERS)[number]["kind"];
+
+export function parseChristmasSticker(name: string): ChristmasStickerKind | null {
+  if (!name.startsWith("xmas:")) return null;
+  const kind = name.slice(5);
+  return CHRISTMAS_STICKERS.some((sticker) => sticker.kind === kind)
+    ? (kind as ChristmasStickerKind)
+    : null;
+}
+
 export function isBasicSticker(name: string): boolean {
-  return parseNumberSticker(name) !== null || parseTapeSticker(name) !== null;
+  return (
+    parseNumberSticker(name) !== null ||
+    parseTapeSticker(name) !== null ||
+    parseChristmasSticker(name) !== null
+  );
 }
 
 /** Draw a number sticker centered in the w x h box at the origin. */
@@ -920,6 +941,155 @@ export function drawTape(
   ctx.restore();
 }
 
+
+function christmasSnow(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  count: number,
+  seed: number,
+  color = "rgba(255,255,255,0.92)",
+) {
+  ctx.fillStyle = color;
+  for (let i = 0; i < count; i++) {
+    const px = x + (((i * 73 + seed * 31) % 997) / 997) * w;
+    const py = y + (((i * 149 + seed * 47) % 991) / 991) * h;
+    const radius = Math.max(1.2, w * (0.0035 + ((i * 17 + seed) % 5) * 0.0012));
+    ctx.beginPath();
+    ctx.arc(px, py, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function christmasStarPath(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  outer: number,
+  inner: number,
+  squashY = 1,
+) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const radius = i % 2 === 0 ? outer : inner;
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    const px = cx + Math.cos(angle) * radius;
+    const py = cy + Math.sin(angle) * radius * squashY;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
+/** The approved Christmas set, drawn from its `xmas:<kind>` name. */
+export function drawChristmasSticker(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  kind: ChristmasStickerKind,
+) {
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  if (kind === "stamp") {
+    const edge = w * 0.055;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(edge, edge, w - edge * 2, h - edge * 2);
+    const tooth = w * 0.027;
+    for (let x = edge; x <= w - edge + 1; x += tooth * 1.72) {
+      ctx.beginPath();
+      ctx.arc(x, edge, tooth, 0, Math.PI * 2);
+      ctx.arc(x, h - edge, tooth, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let y = edge; y <= h - edge + 1; y += tooth * 1.72) {
+      ctx.beginPath();
+      ctx.arc(edge, y, tooth, 0, Math.PI * 2);
+      ctx.arc(w - edge, y, tooth, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const innerX = w * 0.105;
+    const innerY = h * 0.08;
+    const innerW = w * 0.79;
+    const innerH = h * 0.84;
+    ctx.fillStyle = "#17382f";
+    ctx.fillRect(innerX, innerY, innerW, innerH);
+    christmasSnow(ctx, innerX + innerW * 0.06, innerY + innerH * 0.05, innerW * 0.88, innerH * 0.76, 54, 3);
+
+    ctx.fillStyle = "#c7d0da";
+    christmasStarPath(ctx, w / 2, h * 0.235, w * 0.075, w * 0.032, 0.92);
+    ctx.fill();
+    const tiers = [
+      { apex: 0.275, base: 0.435, half: 0.17, color: "#d7ded6" },
+      { apex: 0.365, base: 0.57, half: 0.225, color: "#f4f6f2" },
+      { apex: 0.475, base: 0.7, half: 0.29, color: "#cbd5cc" },
+    ];
+    for (const tier of tiers) {
+      ctx.fillStyle = tier.color;
+      ctx.beginPath();
+      ctx.moveTo(w / 2, h * tier.apex);
+      ctx.lineTo(w * (0.5 + tier.half), h * tier.base);
+      ctx.lineTo(w * (0.5 - tier.half), h * tier.base);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(w * 0.478, h * 0.69, w * 0.044, h * 0.055);
+    ctx.font = `${w * 0.052}px "Special Elite", "Courier New", monospace`;
+    ctx.fillText("merry christmas", w / 2, h * 0.875);
+  } else if (kind === "dec-24") {
+    const radius = Math.min(w, h) * 0.485;
+    ctx.fillStyle = "#101114";
+    ctx.beginPath();
+    ctx.arc(w / 2, h / 2, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.92)";
+    ctx.lineWidth = Math.max(1.5, w * 0.004);
+    ctx.beginPath();
+    ctx.arc(w / 2, h / 2, radius * 0.91, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `${w * 0.115}px Arial, sans-serif`;
+    ctx.fillText("dec.", w / 2, h * 0.335);
+    ctx.font = `700 ${w * 0.245}px Arial, sans-serif`;
+    ctx.fillText("24", w / 2, h * 0.565);
+    ctx.fillStyle = "#c7d0da";
+    christmasStarPath(ctx, w * 0.285, h * 0.765, w * 0.04, w * 0.017, 0.92);
+    ctx.fill();
+    christmasStarPath(ctx, w * 0.715, h * 0.765, w * 0.04, w * 0.017, 0.92);
+    ctx.fill();
+  } else if (kind === "star-25") {
+    ctx.fillStyle = "#64101f";
+    christmasStarPath(ctx, w / 2, h * 0.52, w * 0.49, w * 0.205, 0.9);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `700 ${w * 0.17}px Arial, sans-serif`;
+    ctx.fillText("25", w / 2, h * 0.47);
+  } else {
+    const silent = kind === "tape-silent-night";
+    ctx.beginPath();
+    ctx.moveTo(w * 0.012, h * 0.08);
+    ctx.lineTo(w * 0.965, 0);
+    ctx.lineTo(w, h * 0.5);
+    ctx.lineTo(w * 0.965, h);
+    ctx.lineTo(w * 0.012, h * 0.94);
+    ctx.lineTo(0, h * 0.52);
+    ctx.closePath();
+    ctx.fillStyle = silent ? "#38534c" : "#aeb8c2";
+    ctx.fill();
+    ctx.clip();
+    christmasSnow(ctx, w * 0.035, h * 0.12, w * 0.93, h * 0.76, 42, silent ? 11 : 17);
+    if (silent) {
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `${h * 0.34}px "Special Elite", "Courier New", monospace`;
+      ctx.fillText("silent night", w / 2, h * 0.53);
+    }
+  }
+  ctx.restore();
+}
 
 export interface ExportItem extends PlacedItem {
   imageUrl: string;
@@ -1168,7 +1338,11 @@ export async function renderDiaryExport(args: {
       item.kind === "sticker" && item.stickerName
         ? parseTapeSticker(item.stickerName)
         : null;
-    if (basicNumber || basicTape) {
+    const basicChristmas =
+      item.kind === "sticker" && item.stickerName
+        ? parseChristmasSticker(item.stickerName)
+        : null;
+    if (basicNumber || basicTape || basicChristmas) {
       const w = item.scale * W;
       const h = w * item.aspect;
       ctx.save();
@@ -1185,6 +1359,11 @@ export async function renderDiaryExport(args: {
         ctx.save();
         ctx.translate(-tapeW / 2, -tapeH / 2);
         drawTape(ctx, tapeW, tapeH, basicTape);
+        ctx.restore();
+      } else if (basicChristmas) {
+        ctx.save();
+        ctx.translate(-w / 2, -h / 2);
+        drawChristmasSticker(ctx, w, h, basicChristmas);
         ctx.restore();
       }
       ctx.restore();

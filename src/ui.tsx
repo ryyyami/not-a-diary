@@ -5,7 +5,10 @@ import {
   POLAROID_SIZES,
   STAR_CLIP_PATH,
   STAMP,
+  CHRISTMAS_STICKERS,
+  drawChristmasSticker,
   drawTape,
+  parseChristmasSticker,
   parseNumberSticker,
   parseTapeSticker,
   type BrushKind,
@@ -23,13 +26,18 @@ import { useLanguage } from "./i18n";
 export function BasicSticker({ name, className }: { name: string; className?: string }) {
   const number = parseNumberSticker(name);
   const tape = parseTapeSticker(name);
+  const christmas = parseChristmasSticker(name);
+  const christmasSpec = CHRISTMAS_STICKERS.find((sticker) => sticker.kind === christmas);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
-    if (canvas && ctx && tape) drawTape(ctx, canvas.width, canvas.height, tape);
-  }, [tape]);
+    if (!canvas || !ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (tape) drawTape(ctx, canvas.width, canvas.height, tape);
+    if (christmas) drawChristmasSticker(ctx, canvas.width, canvas.height, christmas);
+  }, [tape, christmas]);
 
   if (number) {
     return (
@@ -56,12 +64,12 @@ export function BasicSticker({ name, className }: { name: string; className?: st
       </span>
     );
   }
-  if (tape) {
+  if (tape || christmas) {
     return (
       <canvas
         ref={canvasRef}
-        width={560}
-        height={180}
+        width={christmasSpec?.width ?? 560}
+        height={christmasSpec?.height ?? 180}
         aria-hidden="true"
         className={`block h-full w-full object-contain ${className ?? ""}`}
       />
